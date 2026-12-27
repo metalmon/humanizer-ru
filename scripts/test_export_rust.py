@@ -107,9 +107,23 @@ def check_every_python_constant_is_exported() -> None:
               f"{name} (решение 2 брифа задачи 2) не найдена в rules.rs")
 
 
+def check_readiness_patterns_carry_multiline_flag() -> None:
+    """editorial.py:79 зовёт readiness() через
+    `re.finditer(pattern, masked, re.IGNORECASE | re.MULTILINE)` — ДВА флага.
+    `wrapper`/`note` заякорены `^...$`: без (?m) в сгенерированном паттерне
+    они совпадут только на границах всего текста, а не каждой строки. Без
+    этого теста регенерация, вернувшая только (?i), пройдёт тихо."""
+    data = export_web_rules.build_rust()
+    for kind, pattern in data["readiness"]:
+        check(pattern.startswith("(?im)"),
+              f"READINESS[{kind!r}] = {pattern!r} не несёт (?im) — "
+              "editorial.py:79 зовёт re.IGNORECASE | re.MULTILINE")
+
+
 def main() -> int:
     check_rust_export_matches_source()
     check_every_python_constant_is_exported()
+    check_readiness_patterns_carry_multiline_flag()
     print(f"OK — {passed} проверок прошли.")
     return 0
 

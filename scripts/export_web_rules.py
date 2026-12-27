@@ -222,10 +222,17 @@ def build() -> dict:
 # нужно. Решения задачи 2 (.superpowers/sdd/2026-12-27-humanizer-rust-core/
 # task-2-brief.md): ровно ДВЕ правки паттерна, литералы SCANNER печатаются
 # неэкранированными с пометкой MarkerKind::Literal (экранирует Rust в задаче 3).
-def rust_pattern(pattern: str) -> str:
-    """(?i) в начало и \\n -> \\r?\\n вне символьных классов [...] — только для
-    РЕГЕКСОВ. Литеральные фразы (MarkerKind::Literal) через эту функцию не
-    проходят, их печатает rust_str() как есть."""
+def rust_pattern(pattern: str, extra_flags: str = "") -> str:
+    """(?i[extra_flags]) в начало и \\n -> \\r?\\n вне символьных классов [...] —
+    только для РЕГЕКСОВ. Литеральные фразы (MarkerKind::Literal) через эту
+    функцию не проходят, их печатает rust_str() как есть.
+
+    `extra_flags` повторяет флаги места вызова в Python сверх re.IGNORECASE
+    (единственного, который несут все группы по умолчанию): `editorial.py:79`
+    компилирует READINESS через `re.IGNORECASE | re.MULTILINE` — паттерны
+    `wrapper`/`note` заякорены `^...$` и без (?m) совпадут только на границах
+    всего текста. HARD_BANS/MARKERS зовутся через `markers.py:_find_all`
+    (только `re.IGNORECASE`) — для них extra_flags пуст."""
     out: list[str] = []
     depth = 0
     i = 0
@@ -242,7 +249,7 @@ def rust_pattern(pattern: str) -> str:
             depth -= 1
         out.append(c)
         i += 1
-    return "(?i)" + "".join(out)
+    return f"(?i{extra_flags})" + "".join(out)
 
 
 # rustc отказывается компилировать литерал (в том числе raw-строку — там
@@ -315,7 +322,9 @@ def build_rust() -> dict:
         "genre_muted_categories": [(g, sorted(v)) for g, v in sorted(markers.GENRE_MUTED_CATEGORIES.items())],
         "genres": list(markers.GENRES),
         "function_words": sorted(repeats.FUNCTION_WORDS),
-        "readiness": [(k, rust_pattern(v)) for k, v in editorial.READINESS.items()],
+        # editorial.py:79 зовёт re.finditer(pattern, masked, re.IGNORECASE | re.MULTILINE) —
+        # "m" повторяет это здесь же, а не приписывается в rules.rs руками.
+        "readiness": [(k, rust_pattern(v, "m")) for k, v in editorial.READINESS.items()],
         "readiness_labels": list(editorial.LABELS.items()),
         "readiness_actions": list(editorial.ACTIONS.items()),
         "non_russian_share": NON_RUSSIAN_SHARE,

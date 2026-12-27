@@ -135,6 +135,23 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "phrases": s.phrases,
             })
         }
+        // Python: `readiness(text)` — на ТЕКСТЕ хоста как есть, не на прозе
+        // (маскирование чужого текста readiness() делает сама внутри).
+        // Позиции — байтовые смещения `text` (см. doc-комментарий
+        // readiness.rs), харнесс переводит позиции Python в байты того же
+        // `text` перед сверкой (scripts/test_rust_parity.py:_compute_readiness).
+        "readiness" => {
+            let hits = humanizer_core::readiness::readiness(&text);
+            serde_json::json!({
+                "file": path,
+                "hits": hits.iter().map(|h| serde_json::json!({
+                    "kind": h.kind,
+                    "start": h.span.start,
+                    "end": h.span.end,
+                    "text": h.text,
+                })).collect::<Vec<_>>(),
+            })
+        }
         other => return Err(format!("неизвестный модуль: {other}")),
     };
     Ok(value)

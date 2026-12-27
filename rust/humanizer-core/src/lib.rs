@@ -14,6 +14,8 @@ pub mod markdown;
 #[cfg(feature = "ru")]
 pub mod markers;
 #[cfg(feature = "ru")]
+pub mod readiness;
+#[cfg(feature = "ru")]
 pub mod repeats;
 #[cfg(feature = "ru")]
 pub mod segment;
