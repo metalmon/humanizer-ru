@@ -105,6 +105,38 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "truncated_ending": s.truncated_ending,
             })
         }
+        // Python: `prose = strip_foreign(text); morph_stats(prose)` в
+        // `analyze()` — тот же вход, что у structure/lexical/repeats.
+        // `words` — не поле `MorphStats` (Python его не кладёт в as_dict()),
+        // а дополнительный пословный срез для харнесса (решение 4 брифа
+        // задачи 8: послойная сверка `pos`/`normal_form`/`is_known`, не
+        // только агрегат). Генератор `scripts/test_rust_parity.py` сравнивает
+        // только ключи, которые есть у Python-словаря, так что лишнее поле
+        // здесь не ломает обычную сверку по `nouns`/`verbs`/...
+        "morphology" => {
+            let prose = humanizer_core::markdown::strip_foreign(&text);
+            let s = humanizer_core::morphology::morph_stats(&prose);
+            let words: Vec<serde_json::Value> = humanizer_core::morphology::cyrillic_tokens(&prose)
+                .into_iter()
+                .map(|w| {
+                    serde_json::json!({
+                        "text": w,
+                        "pos": humanizer_core::morphology::pos(w),
+                        "normal_form": humanizer_core::morphology::normal_form(w),
+                        "is_known": humanizer_core::morphology::is_known(w),
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "file": path,
+                "nouns": s.nouns,
+                "verbs": s.verbs,
+                "noun_verb_ratio": s.noun_verb_ratio,
+                "nominalizations": s.nominalizations,
+                "tokens": s.tokens,
+                "words": words,
+            })
+        }
         // Python: `prose = strip_foreign(text); lexical_stats(prose)` в
         // `analyze()` — тот же вход, что у rhythm/structure.
         "lexical" => {

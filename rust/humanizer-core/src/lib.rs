@@ -13,6 +13,8 @@ pub mod lexical;
 pub mod markdown;
 #[cfg(feature = "ru")]
 pub mod markers;
+#[cfg(feature = "morphology")]
+pub mod morphology;
 #[cfg(feature = "ru")]
 pub mod readiness;
 #[cfg(feature = "ru")]

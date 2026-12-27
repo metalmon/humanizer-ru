@@ -5,14 +5,15 @@
 //! ДОКУМЕНТА: одинаковая длина абзацев и засилье списков выдают шаблонную
 //! генерацию, даже когда каждое предложение по отдельности вычищено.
 //!
-//! `title_case_headings` в этой задаче считается БЕЗ морфологии: полная ветка
-//! Python (`_is_common_noun_capitalized`) зовёт `pymorphy3` (`is_known` +
-//! теги имени собственного), а морфология в этом крейте приходит только в
-//! задаче 8. До тех пор предикат ниже после проверок «с заглавной» и «не
-//! служебное слово» всегда отвечает «нет» — значит `title_case_headings`
-//! всегда 0, и задача 8 подставит вместо `false` настоящий разбор. Поле
-//! исключено из сверки с Python в харнессе (`scripts/test_rust_parity.py`,
-//! `ModuleSpec.exclude`) — задача 8 вернёт его в сравнение.
+//! `title_case_headings` зовёт морфологию (задача 8, `morphology.rs`): полная
+//! ветка Python (`_is_common_noun_capitalized`) смотрит `is_known` и теги
+//! имени собственного (`Name`/`Surn`/`Geox`/`Orgn`/`Patr`) у `pymorphy3`.
+//! Под фичей `morphology` предикат ниже зовёт `crate::morphology`; без неё
+//! (сборка `--features ru` без `morphology`) разбора слов нет вовсе — ветка
+//! после проверок «с заглавной» и «не служебное слово» отвечает «нет», как
+//! было до задачи 8, так что `title_case_headings` даёт 0, а не падает на
+//! отсутствующем модуле. Поле больше не исключено из сверки с Python в
+//! харнессе (`scripts/test_rust_parity.py`) — задача 8 сняла исключение.
 //!
 //! Абзацы режутся по `\n\s*\n`, как `re.split` в Python: это НЕ `str::split`
 //! по пустой строке — `\s` внутри может поглотить несколько пустых строк или
@@ -84,6 +85,14 @@ static WORD_RE: LazyLock<Regex> = LazyLock::new(|| compile(r"[А-Яа-яЁё][А
 const STOPWORDS: &[&str] = &[
     "и", "в", "на", "с", "к", "по", "для", "из", "о", "об", "а", "но", "или", "у", "за",
 ];
+
+/// Теги имени собственного (OpenCorpora, `structure.py:_PROPER_TAGS`) —
+/// заглавная буква у слова с одним из них законна, в счёт `title_case_headings`
+/// не идёт. Как и `STOPWORDS` выше, не генератор задачи 2: `_PROPER_TAGS` —
+/// не калиброванный порог, а список имени граммем, которого нет в
+/// `lang::ru::rules` (найдено и перенесено вручную, как и `STOPWORDS`).
+#[cfg(feature = "morphology")]
+const PROPER_TAGS: &[&str] = &["Name", "Surn", "Geox", "Orgn", "Patr"];
 
 fn find_words(s: &str) -> Vec<&str> {
     WORD_RE
@@ -157,8 +166,29 @@ fn split_blank_lines(text: &str) -> Vec<&str> {
 }
 
 /// Слово с заглавной, которое словарь знает как нарицательное: «Жизнь»,
-/// «Образование». Без морфологии (см. doc-комментарий модуля) после проверок
-/// регистра и служебных слов всегда «нет» — задача 8 подставит сюда разбор.
+/// «Образование». Имена собственные и незнакомые словарю слова не в счёт.
+/// Порт `structure.py:_is_common_noun_capitalized`.
+#[cfg(feature = "morphology")]
+fn is_common_noun_capitalized(word: &str) -> bool {
+    let is_upper_first = word.chars().next().is_some_and(|c| c.is_uppercase());
+    if !is_upper_first {
+        return false;
+    }
+    let lower = word.to_lowercase();
+    if STOPWORDS.contains(&lower.as_str()) {
+        return false;
+    }
+    if !crate::morphology::is_known(&lower) {
+        return false;
+    }
+    let grammemes = crate::morphology::first_parse_grammemes(&lower);
+    !PROPER_TAGS.iter().any(|t| grammemes.contains(*t))
+}
+
+/// Без фичи `morphology` разбора слов нет вовсе (см. doc-комментарий модуля):
+/// после проверок регистра и служебных слов ветка всегда отвечает «нет», как
+/// и до задачи 8 — `title_case_headings` остаётся 0, сборка не падает.
+#[cfg(not(feature = "morphology"))]
 fn is_common_noun_capitalized(word: &str) -> bool {
     let is_upper_first = word.chars().next().is_some_and(|c| c.is_uppercase());
     if !is_upper_first {
@@ -167,8 +197,6 @@ fn is_common_noun_capitalized(word: &str) -> bool {
     if STOPWORDS.contains(&word.to_lowercase().as_str()) {
         return false;
     }
-    // Здесь Python зовёт get_morph().parse(...) и проверяет is_known плюс
-    // _PROPER_TAGS. Задача 8.
     false
 }
 

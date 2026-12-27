@@ -638,6 +638,47 @@ fn rz_join(atoms: &[Atom], k: usize, buffer: &str) -> bool {
     l1.text.to_lowercase() == "yahoo" && r1.text == "!"
 }
 
+/// Все токены текста — порт `razdel.tokenize` (`tokenize.py`): та же разбивка
+/// на атомы и те же правила склейки на стыках (`rz_join`), что у
+/// [`count_words`], но здесь возвращается сама подстрока каждого токена, а не
+/// её счёт. Нужен только `morphology.rs`: Python `morph_stats` зовёт
+/// `razdel.tokenize(text)` на ЦЕЛОМ тексте (не на предложении, как
+/// `count_words`), и обратно отдаёт каждый токен — включая пунктуацию, её
+/// отфильтровывает уже вызывающая сторона (`_is_cyrillic_word`).
+///
+/// Склеенные атомы всегда образуют непрерывный срез исходного текста: правило
+/// склейки проверяет смежность байтовых смещений (`glued`), поэтому вместо
+/// накопления `String` здесь достаточно двигать границы `[buf_start,
+/// buf_end)` и в конце резать `text` один раз на токен — без копий.
+#[cfg(feature = "morphology")]
+pub(crate) fn tokenize(text: &str) -> Vec<&str> {
+    let atoms = atoms_of(text);
+    let mut tokens = Vec::new();
+    let mut buf_start = 0usize;
+    let mut buf_end = 0usize;
+    let mut have_buf = false;
+    for (k, a) in atoms.iter().enumerate() {
+        let glued = k > 0 && {
+            let prev = &atoms[k - 1];
+            prev.start + prev.text.len() == a.start
+        };
+        if glued && rz_join(&atoms, k, &text[buf_start..buf_end]) {
+            buf_end = a.start + a.text.len();
+            continue;
+        }
+        if have_buf {
+            tokens.push(&text[buf_start..buf_end]);
+        }
+        buf_start = a.start;
+        buf_end = a.start + a.text.len();
+        have_buf = true;
+    }
+    if have_buf {
+        tokens.push(&text[buf_start..buf_end]);
+    }
+    tokens
+}
+
 /// Счёт слов в предложении — порт `countWords` (`docs/scan.js:293-302`),
 /// зеркало `burstiness._word_count` (razdel.tokenize + фильтр по
 /// буквам/цифрам). «рабочий/учебный» — два слова (дробь не склеивает буквы),

@@ -15,12 +15,21 @@ publish = false
 # подключён только под cfg(feature = "ru") (см. lib.rs), так что без этой
 # фичи собирать fancy-regex незачем.
 fancy-regex = { version = "0.22", optional = true }
+# Встроенный словарь pymorphy 2.4 (формат OpenCorpora) через include_bytes! —
+# единственная новая зависимость задачи 8. Её транзитивные serde/serde_json/
+# base64 совпадают версиями с уже подтянутыми деревом хоста (проверено
+# `cargo tree`, см. task-8-report.md): новых дублей в Cargo.lock не добавляется.
+# optional = true и привязана к фиче `morphology` (не к своей собственной,
+# ниже), а не напрямую к `ru`: без неё модуль `morphology` не компилируется.
+rs-morphy4 = { version = "0.1.3", optional = true }
 
 [features]
 default = ["ru", "morphology"]
 # Правила для русского текста (границы чужого текста, маркеры, ритм).
 ru = ["dep:fancy-regex"]
-# Морфологический разбор (словоформы, номинальность) — подключается позже.
-morphology = []
+# Морфологический разбор (словоформы, номинальность, title_case_headings).
+# Подтягивает "ru": morphology.rs сам зовёт segment::tokenize и
+# lang::ru::rules — обе под фичей "ru" (см. lib.rs), без неё не собрался бы.
+morphology = ["ru", "dep:rs-morphy4"]
 # Сериализация отчётов сканера для хоста.
 serde = []

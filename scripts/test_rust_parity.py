@@ -39,6 +39,7 @@ import importlib.util
 import json
 import os
 import shutil
+import statistics
 import struct
 import subprocess
 import sys
@@ -55,9 +56,11 @@ from humanizer_metrics.burstiness import _word_count, rhythm  # noqa: E402
 from humanizer_metrics.editorial import readiness, readiness_lines  # noqa: E402
 from humanizer_metrics.lexical import lexical_stats  # noqa: E402
 from humanizer_metrics.markers import scan_hard_bans, scan_markers  # noqa: E402
+from humanizer_metrics.morphology import _is_cyrillic_word, get_morph, morph_stats  # noqa: E402
 from humanizer_metrics.repeats import repeat_stats  # noqa: E402
+from humanizer_metrics.score import NV_PENALTY_MAX, NV_TARGET  # noqa: E402
 from humanizer_metrics.structure import structure_stats  # noqa: E402
-from razdel import sentenize  # noqa: E402
+from razdel import sentenize, tokenize  # noqa: E402
 
 FLOAT_TOLERANCE = 1e-9  # шаг 5 task-5-brief.md: плавающая точка — не строковое равенство.
 
@@ -183,6 +186,16 @@ def _compute_lexical(text: str) -> dict:
     return stats
 
 
+def _compute_morphology(text: str) -> dict:
+    """Морфология — `morph_stats()` на той же прозе, что structure/lexical/repeats.
+
+    `MorphStats.as_dict()` не кладёт пословный разбор (`words` в ответе
+    `humanizer-parity` — только у Rust, для послойного отчёта, см.
+    `generate_morphology_report`); обычная сверка по `nouns`/`verbs`/
+    `noun_verb_ratio`/`nominalizations`/`tokens` игнорирует лишнее поле."""
+    return morph_stats(strip_foreign(text)).as_dict()
+
+
 def _compute_repeats(text: str) -> dict:
     """Повтор фраз между абзацами — `repeat_stats()` на той же прозе, что и ритм."""
     return repeat_stats(strip_foreign(text)).as_dict()
@@ -271,14 +284,13 @@ MODULES: dict[str, ModuleSpec] = {
     "segment": ModuleSpec(cases=_corpus_cases, compute=_compute_segment),
     "rhythm": ModuleSpec(cases=_corpus_cases, compute=_compute_rhythm),
     # title_case_headings требует морфологии (_is_common_noun_capitalized,
-    # pymorphy3) — в Rust до задачи 8 эта ветка без морфологии и всегда даёт
-    # 0 (см. rust/humanizer-core/src/structure.rs). Явное исключение, не
-    # молчаливое отсутствие поля: задача 8 вернёт его в сравнение.
-    "structure": ModuleSpec(cases=_corpus_cases, compute=_compute_structure,
-                             exclude=("title_case_headings",)),
+    # pymorphy3) — задача 8 реализовала эту ветку в Rust (rs-morphy4) и сняла
+    # исключение: поле снова сверяется наравне с остальными.
+    "structure": ModuleSpec(cases=_corpus_cases, compute=_compute_structure),
     # Границы str.splitlines() (LS/PS и т.п.) — не на корпусе, см. ревью задачи 5.
     "structure-cases": ModuleSpec(cases=_structure_boundary_cases, compute=_compute_structure,
-                                   rust_module="structure", exclude=("title_case_headings",)),
+                                   rust_module="structure"),
+    "morphology": ModuleSpec(cases=_corpus_cases, compute=_compute_morphology),
     # mattr — контракт «до бита» (см. doc-комментарий lexical.rs и ревью
     # Task 6): FLOAT_TOLERANCE для него слишком грубый допуск.
     "lexical": ModuleSpec(cases=_corpus_cases, compute=_compute_lexical,
@@ -301,6 +313,42 @@ def build_binary(cargo: str) -> Path:
     return RUST_DIR / "target" / "release" / name
 
 
+def _write_temp_cases(cases: list[tuple[str, str]], tmp_root: Path, subdir: str) -> list[Path]:
+    """Пишет случаи во временные файлы (LF на обеих сторонах) и возвращает пути —
+    общий код `run_module` и `generate_morphology_report`."""
+    tmp = tmp_root / subdir
+    tmp.mkdir(parents=True, exist_ok=True)
+    temp_paths: list[Path] = []
+    for i, (_label, text) in enumerate(cases):
+        tf = tmp / f"case_{i}.txt"
+        tf.write_text(text, encoding="utf-8", newline="\n")
+        temp_paths.append(tf)
+    return temp_paths
+
+
+def _run_binary(binary: Path, module: str, paths: list[Path]) -> dict[str, dict]:
+    """Гонит `humanizer-parity --module <module> <paths>...`, парсит построчный
+    JSON в словарь по пути файла. Общий код `run_module` и
+    `generate_morphology_report`: `RuntimeError`, не `SystemExit` — это
+    обычное исключение для отказа одного вызова, не сигнал «завершить
+    процесс» (`run_module` ловит его и продолжает остальные модули;
+    `generate_morphology_report` не ловит — там единственный прогон, и отказ
+    должен уронить весь скрипт)."""
+    res = subprocess.run(
+        [str(binary), "--module", module, *map(str, paths)],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"humanizer-parity упал ({module}):\n{res.stderr}")
+    rust_by_file: dict[str, dict] = {}
+    for line in res.stdout.splitlines():
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        rust_by_file[obj["file"]] = obj
+    return rust_by_file
+
+
 def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tuple[int, int, list[str]]:
     """Возвращает (совпало, всего случаев, расхождения)."""
     cases = spec.cases()
@@ -310,28 +358,12 @@ def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tup
         # случаев не должен тихо превратиться в зелёный прогон.
         return 0, 0, [f"[{name}]: ни одного случая для сверки — провайдер вернул пустой список"]
 
-    tmp = tmp_root / name
-    tmp.mkdir(parents=True, exist_ok=True)
-    temp_paths: list[Path] = []
-    for i, (_label, text) in enumerate(cases):
-        tf = tmp / f"case_{i}.txt"
-        tf.write_text(text, encoding="utf-8", newline="\n")  # LF на обеих сторонах
-        temp_paths.append(tf)
-
+    temp_paths = _write_temp_cases(cases, tmp_root, name)
     rust_module = spec.rust_module or name
-    res = subprocess.run(
-        [str(binary), "--module", rust_module, *map(str, temp_paths)],
-        capture_output=True, text=True, encoding="utf-8", check=False,
-    )
-    if res.returncode != 0:
-        return 0, len(cases), [f"[{name}] humanizer-parity упал:\n{res.stderr}"]
-
-    rust_by_file: dict[str, dict] = {}
-    for line in res.stdout.splitlines():
-        if not line.strip():
-            continue
-        obj = json.loads(line)
-        rust_by_file[obj["file"]] = obj
+    try:
+        rust_by_file = _run_binary(binary, rust_module, temp_paths)
+    except RuntimeError as exc:
+        return 0, len(cases), [f"[{name}] {exc}"]
 
     failures: list[str] = []
     passed = 0
@@ -376,6 +408,138 @@ def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tup
     return passed, len(cases), failures
 
 
+def _nominality_penalty(nv: float) -> int:
+    """Штраф за номинальность — буквально `score.py:242-247`(`nv = ...;
+    if nv > NV_TARGET: pen = min(NV_PENALTY_MAX, round((nv - NV_TARGET) / 0.5 * 3))`),
+    без гейта `if pen: penalties.append(...)`: тут нужно само число, а не
+    список причин для вывода пользователю."""
+    if nv <= NV_TARGET:
+        return 0
+    return min(NV_PENALTY_MAX, round((nv - NV_TARGET) / 0.5 * 3))
+
+
+def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) -> None:
+    """Решение 4 брифа задачи 8: мерить послойно, не только по итоговому
+    штрафу. Пишет `report_path` (`rust/PARITY.md`) с: пословным совпадением
+    `pos`, пословным совпадением `normal_form`, пословным совпадением
+    `is_known`, расхождением `noun_verb_ratio`, расхождением
+    `title_case_headings`, и только потом медианой/максимумом разницы в
+    штрафе за номинальность (`score.py` формула, см. `_nominality_penalty`).
+    """
+    cases = _corpus_cases()
+    if not cases:
+        raise SystemExit("[rust-parity] ✗ морфология: пустой корпус, отчёт не создан")
+
+    temp_paths = _write_temp_cases(cases, tmp_root, "morphology-report")
+    morph_by_file = _run_binary(binary, "morphology", temp_paths)
+    struct_by_file = _run_binary(binary, "structure", temp_paths)
+    morph = get_morph()
+
+    pos_total = pos_match = 0
+    lemma_total = lemma_match = 0
+    known_total = known_match = 0
+    length_mismatches: list[str] = []
+    ratio_diffs: list[float] = []
+    heading_mismatches = 0
+    penalty_diffs: list[int] = []
+
+    for (label, text), tf in zip(cases, temp_paths):
+        prose = strip_foreign(text)
+        key = str(tf)
+        rust_morph = morph_by_file.get(key)
+        rust_struct = struct_by_file.get(key)
+        if rust_morph is None or rust_struct is None:
+            length_mismatches.append(f"{label}: нет ответа от humanizer-parity")
+            continue
+
+        py_stats = morph_stats(prose)
+        py_struct = structure_stats(prose)
+
+        # --- Слои 1-3: пословно pos / normal_form / is_known ---------------
+        py_words = [t.text for t in tokenize(prose) if _is_cyrillic_word(t.text)]
+        rust_words = rust_morph.get("words", [])
+        if len(py_words) != len(rust_words):
+            length_mismatches.append(
+                f"{label}: число кириллических токенов разошлось "
+                f"(py={len(py_words)}, rust={len(rust_words)})"
+            )
+        else:
+            for w, rw in zip(py_words, rust_words):
+                p = morph.parse(w)[0]
+                pos_total += 1
+                # `p.tag.POS` — `None` у pymorphy3 для спецтокенов (латиница,
+                # пунктуация, числа: LATN/PNCT/NUMB/UNKN не входят в категорию
+                # POS этого тегсета вовсе, только в `grammemes`). У rs-morphy4
+                # `tag.pos` — всегда строка, этим же кодом "LATN"/"UNKN" и
+                # помечает такие токены. `str(...)` — чтобы просто не упасть
+                # на сравнении `None == "LATN"` через `__eq__` тегсета
+                # pymorphy3 (см. task-8-report.md): это намеренно НЕ матч, а
+                # честно учтённое расхождение представления тега, а не догадка
+                # о равенстве.
+                pos_match += str(p.tag.POS) == rw["pos"]
+                lemma_total += 1
+                lemma_match += p.normal_form == rw["normal_form"]
+                known_total += 1
+                known_match += p.is_known == rw["is_known"]
+
+        # --- Слой 4: noun_verb_ratio -----------------------------------------
+        ratio_diffs.append(abs(py_stats.noun_verb_ratio - rust_morph["noun_verb_ratio"]))
+
+        # --- Слой 5: title_case_headings ---------------------------------------
+        if py_struct.title_case_headings != rust_struct["title_case_headings"]:
+            heading_mismatches += 1
+
+        # --- Штраф за номинальность (после слоёв, не вместо них) -------------
+        py_pen = _nominality_penalty(py_stats.noun_verb_ratio)
+        rust_pen = _nominality_penalty(rust_morph["noun_verb_ratio"])
+        penalty_diffs.append(abs(py_pen - rust_pen))
+
+    median_penalty = statistics.median(penalty_diffs) if penalty_diffs else 0.0
+    max_penalty = max(penalty_diffs) if penalty_diffs else 0.0
+    ratio_exact = sum(1 for d in ratio_diffs if d <= FLOAT_TOLERANCE)
+
+    def pct(match: int, total: int) -> str:
+        return f"{match}/{total} ({match / total * 100:.1f}%)" if total else "0/0 (н/д)"
+
+    lines = [
+        "# Паритет Rust/Python: морфология (задача 8)",
+        "",
+        f"Корпус: {len(cases)} файлов (`eval/corpus/{{raw,human,humanized,literary,modern}}`).",
+        "Словарь: `rs-morphy4 0.1.3` (pymorphy 2.4, OpenCorpora), один `MorphAnalyzer`",
+        "на процесс. Эталон: `pymorphy3` через",
+        "`skills/humanizer-ru/scripts/humanizer_metrics/morphology.py`.",
+        "",
+        "## Послойно (решение 4 брифа задачи 8)",
+        "",
+        "| Слой | Результат |",
+        "|---|---|",
+        f"| `pos` пословно | {pct(pos_match, pos_total)} |",
+        f"| `normal_form` пословно | {pct(lemma_match, lemma_total)} |",
+        f"| `is_known` пословно | {pct(known_match, known_total)} |",
+        f"| `noun_verb_ratio` совпал точно (≤{FLOAT_TOLERANCE}) | {pct(ratio_exact, len(ratio_diffs))} |",
+        f"| `title_case_headings` разошёлся | {heading_mismatches}/{len(cases)} файлов |",
+        "",
+    ]
+    if length_mismatches:
+        lines.append("## Токенизация: файлы, где число слов разошлось")
+        lines.append("")
+        lines.extend(f"- {m}" for m in length_mismatches)
+        lines.append("")
+
+    lines += [
+        "## Штраф за номинальность (score.py:242-247)",
+        "",
+        f"- Медиана |Δ штраф|: **{median_penalty}**",
+        f"- Максимум |Δ штраф|: **{max_penalty}**",
+        "",
+        "Условие остановки (бриф задачи 8, шаг 5): если медиана > 1 балла — "
+        "остановиться, не расширять допуск. " +
+        ("ПРЕВЫШЕНО." if median_penalty > 1 else "Не превышено."),
+        "",
+    ]
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
@@ -384,7 +548,14 @@ def main() -> int:
     group.add_argument("--module", choices=sorted(MODULES), action="append",
                         help="сверить модуль (можно повторять)")
     group.add_argument("--all", action="store_true", help="сверить все зарегистрированные модули")
+    parser.add_argument("--report", type=Path,
+                         help="послойный отчёт о морфологии (шаг 5 task-8-brief.md); "
+                              "нужен --module morphology")
     args = parser.parse_args()
+
+    if args.report and not (args.module and "morphology" in args.module):
+        print("[rust-parity] ✗ --report поддержан только вместе с --module morphology")
+        return 1
 
     cargo = shutil.which("cargo")
     if not cargo:
@@ -403,6 +574,10 @@ def main() -> int:
         total_passed += passed
         total_checked += checked
         total_failures += failures
+
+    if args.report:
+        generate_morphology_report(args.report, binary, tmp_root)
+        print(f"[rust-parity] отчёт записан: {args.report}")
 
     print("=== test_rust_parity ===")
     print(f"  модули: {', '.join(names)}; случаев: {total_checked}; совпало: {total_passed}")
