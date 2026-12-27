@@ -1,0 +1,12 @@
+[package]
+name = "humanizer-parity"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+humanizer-core = { path = "../humanizer-core" }
+# Версии не выше закреплённых в C:/dev/thunderbolt/src-tauri/Cargo.lock.
+serde_json = "=1.0.151"
+serde = "=1.0.228"
+itoa = "=1.0.18"

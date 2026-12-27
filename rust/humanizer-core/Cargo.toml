@@ -1,0 +1,17 @@
+[package]
+name = "humanizer-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fancy-regex = "0.22"
+
+[features]
+default = ["ru", "morphology"]
+# Правила для русского текста (границы чужого текста, маркеры, ритм).
+ru = []
+# Морфологический разбор (словоформы, номинальность) — подключается позже.
+morphology = []
+# Сериализация отчётов сканера для хоста.
+serde = []

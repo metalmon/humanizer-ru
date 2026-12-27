@@ -147,6 +147,43 @@ jobs:
           python -m playwright install --with-deps chromium
           python scripts/test_editor_browser.py --unpacked
 
+  # Rust-порт сканера (rust/): отдельная джоба, питоновские не трогает.
+  # Rust на ubuntu-24.04 уже стоит (toolcache раннера), ставить отдельным
+  # экшеном не нужно. Харнесс паритета собирает бинарь сам (как в node-джобе
+  # test_web_parity), здесь его прогон — финальная проверка после fmt/clippy/test.
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Зависимости харнесса паритета (humanizer_metrics)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: rustfmt и clippy в toolcache раннера
+        run: rustup component add rustfmt clippy
+
+      - name: Форматирование (cargo fmt --check)
+        working-directory: rust
+        run: cargo fmt --check
+
+      - name: Линт (cargo clippy -- -D warnings)
+        working-directory: rust
+        run: cargo clippy -- -D warnings
+
+      - name: Юнит- и интеграционные тесты крейтов
+        working-directory: rust
+        run: cargo test
+
+      - name: Паритет с Python по всем модулям (test_rust_parity)
+        run: python scripts/test_rust_parity.py --all
+
   # Тесты сканера на других версиях Python. Пакет обещает requires-python >= 3.10,
   # action ставит 3.12, основной job гоняет 3.11. Остальные гейты не зависят от
   # версии и идут один раз в основном job, чтобы время CI не выросло в разы.
