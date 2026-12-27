@@ -48,7 +48,9 @@ sys.path.insert(0, str(ROOT / "skills" / "humanizer-ru" / "scripts"))
 
 from humanizer_metrics import mask_foreign, strip_foreign  # noqa: E402
 from humanizer_metrics.burstiness import _word_count, rhythm  # noqa: E402
+from humanizer_metrics.lexical import lexical_stats  # noqa: E402
 from humanizer_metrics.markers import scan_hard_bans, scan_markers  # noqa: E402
+from humanizer_metrics.repeats import repeat_stats  # noqa: E402
 from humanizer_metrics.structure import structure_stats  # noqa: E402
 from razdel import sentenize  # noqa: E402
 
@@ -147,6 +149,16 @@ def _compute_structure(text: str) -> dict:
     return structure_stats(strip_foreign(text)).as_dict()
 
 
+def _compute_lexical(text: str) -> dict:
+    """Лексическое разнообразие — `lexical_stats()` на той же прозе, что и ритм."""
+    return lexical_stats(strip_foreign(text)).as_dict()
+
+
+def _compute_repeats(text: str) -> dict:
+    """Повтор фраз между абзацами — `repeat_stats()` на той же прозе, что и ритм."""
+    return repeat_stats(strip_foreign(text)).as_dict()
+
+
 def _compute_segment(text: str) -> dict:
     """Границы предложений и счёт слов — `razdel.sentenize` + `_word_count`
     из `humanizer_metrics.burstiness` (то же, что использует `rhythm()`).
@@ -199,6 +211,8 @@ MODULES: dict[str, ModuleSpec] = {
     # Границы str.splitlines() (LS/PS и т.п.) — не на корпусе, см. ревью задачи 5.
     "structure-cases": ModuleSpec(cases=_structure_boundary_cases, compute=_compute_structure,
                                    rust_module="structure", exclude=("title_case_headings",)),
+    "lexical": ModuleSpec(cases=_corpus_cases, compute=_compute_lexical),
+    "repeats": ModuleSpec(cases=_corpus_cases, compute=_compute_repeats),
 }
 
 

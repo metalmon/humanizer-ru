@@ -105,6 +105,28 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "truncated_ending": s.truncated_ending,
             })
         }
+        // Python: `prose = strip_foreign(text); lexical_stats(prose)` в
+        // `analyze()` — тот же вход, что у rhythm/structure.
+        "lexical" => {
+            let prose = humanizer_core::markdown::strip_foreign(&text);
+            let s = humanizer_core::lexical::lexical_stats(&prose);
+            serde_json::json!({
+                "file": path,
+                "tokens": s.tokens,
+                "mattr": s.mattr,
+            })
+        }
+        // Python: `prose = strip_foreign(text); repeat_stats(prose)` — тот же
+        // вход, что у rhythm/structure/lexical.
+        "repeats" => {
+            let prose = humanizer_core::markdown::strip_foreign(&text);
+            let s = humanizer_core::repeats::repeat_stats(&prose);
+            serde_json::json!({
+                "file": path,
+                "tokens": s.tokens,
+                "phrases": s.phrases,
+            })
+        }
         other => return Err(format!("неизвестный модуль: {other}")),
     };
     Ok(value)

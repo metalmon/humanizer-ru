@@ -8,9 +8,13 @@
 #[cfg(feature = "ru")]
 pub mod burstiness;
 pub mod lang;
+#[cfg(feature = "ru")]
+pub mod lexical;
 pub mod markdown;
 #[cfg(feature = "ru")]
 pub mod markers;
+#[cfg(feature = "ru")]
+pub mod repeats;
 #[cfg(feature = "ru")]
 pub mod segment;
 #[cfg(feature = "ru")]
