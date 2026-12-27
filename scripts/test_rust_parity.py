@@ -52,7 +52,7 @@ sys.path.insert(0, str(ROOT / "skills" / "humanizer-ru" / "scripts"))
 
 from humanizer_metrics import mask_foreign, strip_foreign  # noqa: E402
 from humanizer_metrics.burstiness import _word_count, rhythm  # noqa: E402
-from humanizer_metrics.editorial import readiness  # noqa: E402
+from humanizer_metrics.editorial import readiness, readiness_lines  # noqa: E402
 from humanizer_metrics.lexical import lexical_stats  # noqa: E402
 from humanizer_metrics.markers import scan_hard_bans, scan_markers  # noqa: E402
 from humanizer_metrics.repeats import repeat_stats  # noqa: E402
@@ -196,15 +196,26 @@ def _compute_readiness(text: str) -> dict:
     кодовых точках, Rust — в байтах; как и в `_compute_markers`, здесь
     позиции переводятся в байтовые смещения — но смещения ТЕКСТА `text`, а
     не `masked`: результат `readiness()` адресует оригинал, не маскированную
-    проекцию."""
+    проекцию.
+
+    `lines` сверяется отдельно, на СЫРЫХ (кодоточечных) хитах Python, без
+    перевода в байты: `readiness_lines`/`readiness.rs::lines` печатают
+    позицию в кодовых точках, как `editorial.py:86` (ревью задачи 7,
+    Important 3) — байтового перевода здесь не требуется. `truncated` у
+    Python всегда `False`: `re` не ограничивает число возвратов, поэтому
+    любой `true` у Rust на корпусе — настоящая находка (как в
+    `_compute_markers`), не ожидаемое расхождение."""
     def to_bytes(codepoint_pos: int) -> int:
         return len(text[:codepoint_pos].encode("utf-8"))
 
+    hits = readiness(text)
     return {
         "hits": [
             {"kind": h["kind"], "start": to_bytes(h["start"]), "end": to_bytes(h["end"]), "text": h["text"]}
-            for h in readiness(text)
+            for h in hits
         ],
+        "truncated": False,
+        "lines": readiness_lines(hits),
     }
 
 

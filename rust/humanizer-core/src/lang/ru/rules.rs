@@ -526,6 +526,8 @@ pub const READINESS_ACTIONS: &[(&str, &str)] = &[
     ),
 ];
 
+pub const READINESS_LINK_DEFINITION: &str = r#"(?m)^ {0,3}\[([^\[\]\r\n]+)\]:[ \t]*(?:\r?\n[ \t]*)?(?:<[^<>\r\n]*>|(?!\[[^\[\]\r\n]+\](?=\s|$))[^\s<>]+)(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?[ \t]*\r?$"#;
+
 pub const NON_RUSSIAN_SHARE: f64 = 0.3;
 pub const NON_RUSSIAN_WARNING: &str = r"текст не похож на русский, метрики не применимы";
 

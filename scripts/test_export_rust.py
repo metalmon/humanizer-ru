@@ -70,7 +70,8 @@ REPEATS_KEY_TO_RUST = {
 }
 # Сверх групп JS-экспорта (решение 2 брифа задачи 2): значения, которые
 # docs/scan.js и docs/hints.js прописывают руками, а Rust нужны как данные.
-EXTRA_RUST_NAMES = ("NON_RUSSIAN_SHARE", "NON_RUSSIAN_WARNING", "NOMINAL_SUFFIXES", "VERBAL", "NOUN")
+EXTRA_RUST_NAMES = ("NON_RUSSIAN_SHARE", "NON_RUSSIAN_WARNING", "NOMINAL_SUFFIXES", "VERBAL", "NOUN",
+                     "READINESS_LINK_DEFINITION")
 
 
 def check_rust_export_matches_source() -> None:
@@ -120,10 +121,23 @@ def check_readiness_patterns_carry_multiline_flag() -> None:
               "editorial.py:79 зовёт re.IGNORECASE | re.MULTILINE")
 
 
+def check_link_definition_is_case_sensitive_multiline() -> None:
+    """editorial.py:17-20 компилирует `_LINK_DEFINITION` с `re.M` БЕЗ
+    `re.IGNORECASE` — единственный регистрозависимый паттерн этого модуля
+    (task-7 review, Important 4: регекс теперь экспортируется генератором,
+    не переписан руками в readiness.rs; этот тест — гарантия, что экспорт
+    несёт верный, а не умолчальный набор флагов)."""
+    pattern = export_web_rules.build_rust()["readiness_link_definition"]
+    check(pattern.startswith("(?m)") and not pattern.startswith("(?im)"),
+          f"READINESS_LINK_DEFINITION = {pattern!r} должен начинаться с (?m), "
+          "не (?im) — editorial.py:17-20 зовёт re.M БЕЗ re.IGNORECASE")
+
+
 def main() -> int:
     check_rust_export_matches_source()
     check_every_python_constant_is_exported()
     check_readiness_patterns_carry_multiline_flag()
+    check_link_definition_is_case_sensitive_multiline()
     print(f"OK — {passed} проверок прошли.")
     return 0
 

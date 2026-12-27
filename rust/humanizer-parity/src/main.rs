@@ -140,16 +140,22 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
         // Позиции — байтовые смещения `text` (см. doc-комментарий
         // readiness.rs), харнесс переводит позиции Python в байты того же
         // `text` перед сверкой (scripts/test_rust_parity.py:_compute_readiness).
+        // `lines` сверяется отдельно: readiness.rs печатает в скобках
+        // кодоточечную позицию (`char_start`), как и `editorial.py:86`, —
+        // ревью задачи 7, Important 3. `truncated` у Python всегда `false`
+        // (у `re` такого предела нет), как и у markers — см. _compute_readiness.
         "readiness" => {
-            let hits = humanizer_core::readiness::readiness(&text);
+            let scan = humanizer_core::readiness::readiness(&text);
             serde_json::json!({
                 "file": path,
-                "hits": hits.iter().map(|h| serde_json::json!({
+                "hits": scan.hits.iter().map(|h| serde_json::json!({
                     "kind": h.kind,
                     "start": h.span.start,
                     "end": h.span.end,
                     "text": h.text,
                 })).collect::<Vec<_>>(),
+                "truncated": scan.truncated,
+                "lines": humanizer_core::readiness::lines(&scan.hits),
             })
         }
         other => return Err(format!("неизвестный модуль: {other}")),

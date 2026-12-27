@@ -222,17 +222,30 @@ def build() -> dict:
 # нужно. Решения задачи 2 (.superpowers/sdd/2026-12-27-humanizer-rust-core/
 # task-2-brief.md): ровно ДВЕ правки паттерна, литералы SCANNER печатаются
 # неэкранированными с пометкой MarkerKind::Literal (экранирует Rust в задаче 3).
-def rust_pattern(pattern: str, extra_flags: str = "") -> str:
-    """(?i[extra_flags]) в начало и \\n -> \\r?\\n вне символьных классов [...] —
-    только для РЕГЕКСОВ. Литеральные фразы (MarkerKind::Literal) через эту
-    функцию не проходят, их печатает rust_str() как есть.
+def rust_pattern(pattern: str, flags: str = "i") -> str:
+    """(?flags) в начало и \\n -> \\r?\\n вне символьных классов [...] — только
+    для РЕГЕКСОВ. Литеральные фразы (MarkerKind::Literal) через эту функцию
+    не проходят, их печатает rust_str() как есть.
 
-    `extra_flags` повторяет флаги места вызова в Python сверх re.IGNORECASE
-    (единственного, который несут все группы по умолчанию): `editorial.py:79`
-    компилирует READINESS через `re.IGNORECASE | re.MULTILINE` — паттерны
-    `wrapper`/`note` заякорены `^...$` и без (?m) совпадут только на границах
-    всего текста. HARD_BANS/MARKERS зовутся через `markers.py:_find_all`
-    (только `re.IGNORECASE`) — для них extra_flags пуст."""
+    `flags` повторяет НАБОР флагов места вызова в Python, не добавку к
+    умолчанию: по умолчанию "i" — ровно то, что несут HARD_BANS/MARKERS
+    (их реальный вызывающий, `markers.py:_find_all`, зовёт только с
+    `re.IGNORECASE`). У READINESS другой вызывающий (`editorial.py:79`:
+    `re.IGNORECASE | re.MULTILINE`) — паттерны `wrapper`/`note` заякорены
+    `^...$` и без (?m) совпадут только на границах всего текста, поэтому
+    READINESS печатается с flags="im". `_LINK_DEFINITION`
+    (`editorial.py:17-20`, `re.M` БЕЗ `re.IGNORECASE`) печатается с
+    flags="m" — единственный регистрозависимый паттерн этого модуля.
+
+    `_LINK_DEFINITION` — единственный источник, где Python САМ уже пишет
+    `\\r?\\n`/`\\r?$` руками (остальные паттерны — только голый `\\n`/`$`,
+    это Python может себе позволить: `Path.read_text()` сам схлопывает
+    CRLF в LF, см. doc-комментарий `test_rust_parity.py`). Без проверки
+    `out[-2:] == ["\\r", "?"]` слепая подстановка задвоила бы готовое
+    `\\r?` перед таким `\\n` в `\\r?\\r?\\n` — не баг семантики (оба `\\r?`
+    необязательны, с одним `\\r` в исходном тексте матч не меняется), но
+    напечатанный паттерн перестал бы быть узнаваемо тем же текстом, что
+    `_LINK_DEFINITION.pattern` в Python."""
     out: list[str] = []
     depth = 0
     i = 0
@@ -240,7 +253,10 @@ def rust_pattern(pattern: str, extra_flags: str = "") -> str:
         c = pattern[i]
         if c == "\\":
             nxt = pattern[i + 1] if i + 1 < len(pattern) else ""
-            out.append(r"\r?\n" if nxt == "n" and depth == 0 else pattern[i:i + 2])
+            if nxt == "n" and depth == 0:
+                out.append(r"\n" if out[-2:] == ["\\r", "?"] else r"\r?\n")
+            else:
+                out.append(pattern[i:i + 2])
             i += 2
             continue
         if c == "[":
@@ -249,7 +265,7 @@ def rust_pattern(pattern: str, extra_flags: str = "") -> str:
             depth -= 1
         out.append(c)
         i += 1
-    return f"(?i{extra_flags})" + "".join(out)
+    return f"(?{flags})" + "".join(out)
 
 
 # rustc отказывается компилировать литерал (в том числе raw-строку — там
@@ -323,10 +339,16 @@ def build_rust() -> dict:
         "genres": list(markers.GENRES),
         "function_words": sorted(repeats.FUNCTION_WORDS),
         # editorial.py:79 зовёт re.finditer(pattern, masked, re.IGNORECASE | re.MULTILINE) —
-        # "m" повторяет это здесь же, а не приписывается в rules.rs руками.
-        "readiness": [(k, rust_pattern(v, "m")) for k, v in editorial.READINESS.items()],
+        # "im" повторяет это здесь же, а не приписывается в rules.rs руками.
+        "readiness": [(k, rust_pattern(v, "im")) for k, v in editorial.READINESS.items()],
         "readiness_labels": list(editorial.LABELS.items()),
         "readiness_actions": list(editorial.ACTIONS.items()),
+        # editorial.py:17-20 компилирует _LINK_DEFINITION только с re.M (без
+        # re.IGNORECASE) — регистрозависимый паттерн среди readiness-группы.
+        # Не копия регекса руками: `.pattern` — это ИСХОДНАЯ строка живого
+        # скомпилированного объекта Python, тот же один источник правды, что
+        # и у READINESS/LABELS/ACTIONS выше (task-7 review, Important 4).
+        "readiness_link_definition": rust_pattern(editorial._LINK_DEFINITION.pattern, "m"),
         "non_russian_share": NON_RUSSIAN_SHARE,
         "non_russian_warning": NON_RUSSIAN_WARNING,
         "modules": {
@@ -462,6 +484,10 @@ def render_rust() -> str:
     pairs_str_str("READINESS", data["readiness"])
     pairs_str_str("READINESS_LABELS", data["readiness_labels"])
     pairs_str_str("READINESS_ACTIONS", data["readiness_actions"])
+
+    lines.append(
+        f"pub const READINESS_LINK_DEFINITION: &str = {rust_str(data['readiness_link_definition'])};\n\n"
+    )
 
     lines.append(f"pub const NON_RUSSIAN_SHARE: f64 = {data['non_russian_share']!r};\n")
     lines.append(f"pub const NON_RUSSIAN_WARNING: &str = {rust_str(data['non_russian_warning'])};\n\n")
