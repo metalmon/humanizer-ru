@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 humanizer-core = { path = "../humanizer-core" }
+# serde/itoa в коде бинаря не упоминаются напрямую — это транзитивные
+# зависимости serde_json (сериализация JSON и чисел), закреплены явно только
+# затем, чтобы резолвер не поднял их выше потолка в Cargo.lock ниже.
 # Версии не выше закреплённых в C:/dev/thunderbolt/src-tauri/Cargo.lock.
 serde_json = "=1.0.151"
 serde = "=1.0.228"
