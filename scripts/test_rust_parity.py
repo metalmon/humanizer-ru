@@ -256,6 +256,19 @@ def _values_equal(py_value, rust_value) -> bool:
     return py_value == rust_value
 
 
+def _values_within(py_value, rust_value, max_diff: float) -> bool:
+    """Поле из `ModuleSpec.tolerant`: |py - rust| <= базовая линия из
+    `rust/PARITY.md`, а не строгое равенство и не общий FLOAT_TOLERANCE —
+    ревью задачи 8 (Critical): морфология сравнивает разбор независимых
+    ранкеров, спецификация прямо называет это измеренным допуском, не
+    точным совпадением. Нечисловые значения — всегда расхождение, не
+    "сошлось по случайности типов"."""
+    try:
+        return abs(float(py_value) - float(rust_value)) <= max_diff
+    except (TypeError, ValueError):
+        return False
+
+
 @dataclass
 class ModuleSpec:
     cases: Callable[[], list[tuple[str, str]]]
@@ -270,6 +283,15 @@ class ModuleSpec:
     # вдобавок проверяет, что поле вообще присутствует, и на расхождении
     # печатает ULP, а не просто "py != rust".
     bitwise: tuple[str, ...] = field(default_factory=tuple)
+    # Поле -> максимальное допустимое |py - rust| (ревью задачи 8, Critical).
+    # Видимая запись данных, как exclude/bitwise выше — не молчаливое
+    # исключение поля из сверки (это запрещено отдельно), а ОБЪЯВЛЕННЫЙ
+    # допуск: число берётся из наблюдённого максимума на корпусе (см.
+    # rust/PARITY.md, раздел "Базовая линия"), не придумывается с запасом.
+    # run_module печатает фактический максимум по каждому такому полю на
+    # каждом прогоне и валит случай, где |py - rust| больше базовой линии —
+    # рост допуска виден в выводе сразу, не через полгода.
+    tolerant: dict[str, float] = field(default_factory=dict)
 
 
 # Новый модуль — одна запись здесь.
@@ -290,7 +312,16 @@ MODULES: dict[str, ModuleSpec] = {
     # Границы str.splitlines() (LS/PS и т.п.) — не на корпусе, см. ревью задачи 5.
     "structure-cases": ModuleSpec(cases=_structure_boundary_cases, compute=_compute_structure,
                                    rust_module="structure"),
-    "morphology": ModuleSpec(cases=_corpus_cases, compute=_compute_morphology),
+    # Ранжирование разбора у rs-morphy4 и pymorphy3 — независимые реализации
+    # над одной моделью P(t|w) (см. morphology.rs, doc-комментарий модуля):
+    # спецификация прямо объявляет штраф за номинальность и noun_verb_ratio
+    # измеренным допуском, не точным совпадением (ревью задачи 8, Critical).
+    # Базовая линия — наблюдённый максимум |py - rust| на корпусе из 48
+    # файлов, см. "Базовая линия" в rust/PARITY.md (там же команда прогона).
+    # Числа НЕ взяты с запасом: это сами измеренные максимумы.
+    "morphology": ModuleSpec(cases=_corpus_cases, compute=_compute_morphology,
+                              tolerant={"nouns": 7, "verbs": 3,
+                                        "noun_verb_ratio": 2.42, "nominalizations": 2}),
     # mattr — контракт «до бита» (см. doc-комментарий lexical.rs и ревью
     # Task 6): FLOAT_TOLERANCE для него слишком грубый допуск.
     "lexical": ModuleSpec(cases=_corpus_cases, compute=_compute_lexical,
@@ -349,24 +380,29 @@ def _run_binary(binary: Path, module: str, paths: list[Path]) -> dict[str, dict]
     return rust_by_file
 
 
-def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tuple[int, int, list[str]]:
-    """Возвращает (совпало, всего случаев, расхождения)."""
+def run_module(
+    name: str, spec: ModuleSpec, binary: Path, tmp_root: Path,
+) -> tuple[int, int, list[str], dict[str, float]]:
+    """Возвращает (совпало, всего случаев, расхождения, фактический максимум
+    |py - rust| по каждому полю `spec.tolerant` — на весь прогон, не на
+    случай; пусто у модулей без `tolerant`)."""
     cases = spec.cases()
     if not cases:
         # Пустой провайдер — не "нечего сравнивать значит всё совпало", а
         # отдельный отказ: сломанный путь к корпусу или сломанный провайдер
         # случаев не должен тихо превратиться в зелёный прогон.
-        return 0, 0, [f"[{name}]: ни одного случая для сверки — провайдер вернул пустой список"]
+        return 0, 0, [f"[{name}]: ни одного случая для сверки — провайдер вернул пустой список"], {}
 
     temp_paths = _write_temp_cases(cases, tmp_root, name)
     rust_module = spec.rust_module or name
     try:
         rust_by_file = _run_binary(binary, rust_module, temp_paths)
     except RuntimeError as exc:
-        return 0, len(cases), [f"[{name}] {exc}"]
+        return 0, len(cases), [f"[{name}] {exc}"], {}
 
     failures: list[str] = []
     passed = 0
+    tolerant_observed: dict[str, float] = dict.fromkeys(spec.tolerant, 0.0)
     for (label, _text), tf in zip(cases, temp_paths):
         py = spec.compute(tf.read_text(encoding="utf-8"))
         rust = rust_by_file.get(str(tf))
@@ -392,7 +428,28 @@ def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tup
                     f"      py   {py[bf]!r}\n      rust {rust[bf]!r}"
                 )
 
-        skip = set(spec.exclude) | set(spec.bitwise)
+        # `tolerant` (ревью задачи 8, Critical): поле допускает объявленное
+        # расхождение |py - rust| <= базовая линия, а не точное совпадение —
+        # не то же самое, что `exclude` (молчаливое исключение из сверки
+        # вообще). Громкая проверка контракта, как у `bitwise` выше: поле,
+        # пропавшее с одной из сторон, — расхождение, а не "нечего сравнивать".
+        for fld, max_diff in spec.tolerant.items():
+            if fld not in py or fld not in rust:
+                case_failures.append(
+                    f"{label} [{name}.{fld}]: поле для допуска не нашлось "
+                    f"(py есть={fld in py}, rust есть={fld in rust}) — контракт не проверен"
+                )
+                continue
+            diff = abs(float(py[fld]) - float(rust[fld]))
+            tolerant_observed[fld] = max(tolerant_observed[fld], diff)
+            if diff > max_diff:
+                case_failures.append(
+                    f"{label} [{name}.{fld}]: допуск превышен — |py - rust| = {diff} > "
+                    f"базовая линия {max_diff} (rust/PARITY.md)\n"
+                    f"      py   {py[fld]!r}\n      rust {rust[fld]!r}"
+                )
+
+        skip = set(spec.exclude) | set(spec.bitwise) | set(spec.tolerant)
         diffs = {
             k: (v, rust.get(k))
             for k, v in py.items()
@@ -405,7 +462,7 @@ def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tup
             failures.extend(case_failures)
         else:
             passed += 1
-    return passed, len(cases), failures
+    return passed, len(cases), failures, tolerant_observed
 
 
 def _nominality_penalty(nv: float) -> int:
@@ -442,6 +499,9 @@ def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) 
     ratio_diffs: list[float] = []
     heading_mismatches = 0
     penalty_diffs: list[int] = []
+    baseline_observed: dict[str, float] = dict.fromkeys(
+        ("nouns", "verbs", "noun_verb_ratio", "nominalizations"), 0.0,
+    )
 
     for (label, text), tf in zip(cases, temp_paths):
         prose = strip_foreign(text)
@@ -485,6 +545,16 @@ def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) 
         # --- Слой 4: noun_verb_ratio -----------------------------------------
         ratio_diffs.append(abs(py_stats.noun_verb_ratio - rust_morph["noun_verb_ratio"]))
 
+        # --- Базовая линия допуска (ModuleSpec.tolerant, ревью задачи 8,
+        # Critical): те же четыре поля MorphStats, что и в агрегатной сверке
+        # `_compute_morphology` — максимум |py - rust| на этом самом прогоне.
+        for fld in ("nouns", "verbs", "nominalizations"):
+            diff = abs(getattr(py_stats, fld) - rust_morph[fld])
+            baseline_observed[fld] = max(baseline_observed[fld], diff)
+        baseline_observed["noun_verb_ratio"] = max(
+            baseline_observed["noun_verb_ratio"], ratio_diffs[-1],
+        )
+
         # --- Слой 5: title_case_headings ---------------------------------------
         if py_struct.title_case_headings != rust_struct["title_case_headings"]:
             heading_mismatches += 1
@@ -518,6 +588,33 @@ def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) 
         f"| `is_known` пословно | {pct(known_match, known_total)} |",
         f"| `noun_verb_ratio` совпал точно (≤{FLOAT_TOLERANCE}) | {pct(ratio_exact, len(ratio_diffs))} |",
         f"| `title_case_headings` разошёлся | {heading_mismatches}/{len(cases)} файлов |",
+        "",
+        "`is_known` отображён на `MorphAnalyzer::word_is_known()` (точное "
+        "словарное совпадение), а не на `first_parse().is_known` отдельного "
+        "разбора — на этом корпусе дало те же 100%, но тождественность в "
+        "общем случае не доказана (синтетические разборы вроде превосходной "
+        "степени и дефисных повторов идут в обход словарной ветки — см. "
+        "doc-комментарий `morphology.rs::is_known`).",
+        "",
+        "## Базовая линия допуска (`ModuleSpec.tolerant`, ревью задачи 8, Critical)",
+        "",
+        "Наблюдённый максимум |py - rust| по корпусу из этого же прогона "
+        "(`python scripts/test_rust_parity.py --module morphology --report "
+        "rust/PARITY.md`) — ровно те числа, что записаны в "
+        "`MODULES[\"morphology\"].tolerant` в `scripts/test_rust_parity.py`, "
+        "без запаса:",
+        "",
+        "| Поле | Базовая линия (макс. \\|py - rust\\|) |",
+        "|---|---|",
+        f"| `nouns` | {baseline_observed['nouns']} |",
+        f"| `verbs` | {baseline_observed['verbs']} |",
+        f"| `noun_verb_ratio` | {baseline_observed['noun_verb_ratio']} |",
+        f"| `nominalizations` | {baseline_observed['nominalizations']} |",
+        "",
+        "`python scripts/test_rust_parity.py --all` печатает фактический "
+        "максимум по каждому из этих полей на каждом прогоне и падает, если "
+        "он превысит записанную здесь базовую линию — рост допуска виден в "
+        "выводе сразу, не обнаруживается через полгода.",
         "",
     ]
     if length_mismatches:
@@ -569,11 +666,22 @@ def main() -> int:
     total_passed = 0
     total_checked = 0
     total_failures: list[str] = []
+    tolerant_report: list[str] = []
     for name in names:
-        passed, checked, failures = run_module(name, MODULES[name], binary, tmp_root)
+        passed, checked, failures, tolerant_observed = run_module(name, MODULES[name], binary, tmp_root)
         total_passed += passed
         total_checked += checked
         total_failures += failures
+        # Ревью задачи 8 (Critical), п.4: наблюдаемый максимум по каждому
+        # допускаемому полю печатается на КАЖДОМ прогоне, не только когда
+        # допуск превышен — иначе дрейф к потолку обнаружится только в
+        # момент самого превышения, а не заранее.
+        for fld, observed in tolerant_observed.items():
+            baseline = MODULES[name].tolerant[fld]
+            tolerant_report.append(
+                f"  допуск [{name}.{fld}]: наблюдённый максимум {observed} "
+                f"(базовая линия {baseline}, rust/PARITY.md)"
+            )
 
     if args.report:
         generate_morphology_report(args.report, binary, tmp_root)
@@ -581,6 +689,8 @@ def main() -> int:
 
     print("=== test_rust_parity ===")
     print(f"  модули: {', '.join(names)}; случаев: {total_checked}; совпало: {total_passed}")
+    for line in tolerant_report:
+        print(line)
     if total_checked == 0:
         print("  ✗ не сравнено ни одного случая — см. сообщения выше")
         return 1
