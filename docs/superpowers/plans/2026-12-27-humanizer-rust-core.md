@@ -34,7 +34,7 @@
 
 ---
 
-### Задача 1: Воркспейс, харнесс паритета и границы чужого текста
+### Task 1: Воркспейс, харнесс паритета и границы чужого текста
 
 **Files:**
 - Create: `rust/Cargo.toml`, `rust/.gitignore`, `rust/README.md`
@@ -124,7 +124,7 @@ git commit -m "feat(rust): воркспейс, харнесс паритета �
 
 ---
 
-### Задача 2: Генератор правил `--rust`
+### Task 2: Генератор правил `--rust`
 
 **Files:**
 - Modify: `scripts/export_web_rules.py`
@@ -183,7 +183,7 @@ git commit -m "feat(rust): генератор правил --rust и русск�
 
 ---
 
-### Задача 3: Баны и маркеры
+### Task 3: Баны и маркеры
 
 **Files:**
 - Create: `rust/humanizer-core/src/markers.rs`
@@ -277,7 +277,7 @@ git commit -m "feat(rust): хард-баны, маркеры, частотные
 
 ---
 
-### Задача 4: Сегментация предложений и счёт слов
+### Task 4: Сегментация предложений и счёт слов
 
 **Files:**
 - Create: `rust/humanizer-core/src/segment.rs`
@@ -353,7 +353,7 @@ git commit -m "feat(rust): сегментация предложений и сч
 
 ---
 
-### Задача 5: Ритм и структура документа
+### Task 5: Ритм и структура документа
 
 **Files:**
 - Create: `rust/humanizer-core/src/burstiness.rs`, `rust/humanizer-core/src/structure.rs`
@@ -430,7 +430,7 @@ git commit -m "feat(rust): ритм предложений и структура
 
 ---
 
-### Задача 6: Лексическое разнообразие и повторы
+### Task 6: Лексическое разнообразие и повторы
 
 **Files:**
 - Create: `rust/humanizer-core/src/lexical.rs`, `rust/humanizer-core/src/repeats.rs`
@@ -497,7 +497,7 @@ git commit -m "feat(rust): лексическое разнообразие и п
 
 ---
 
-### Задача 7: Готовность текста к отправке
+### Task 7: Готовность текста к отправке
 
 **Files:**
 - Create: `rust/humanizer-core/src/readiness.rs`
@@ -567,7 +567,7 @@ git commit -m "feat(rust): проверка готовности текста к
 
 ---
 
-### Задача 8: Морфология и измерение расхождения
+### Task 8: Морфология и измерение расхождения
 
 **Files:**
 - Create: `rust/humanizer-core/src/morphology.rs`, `rust/PARITY.md`
@@ -639,7 +639,7 @@ git commit -m "feat(rust): морфология на rs-morphy4 и измере�
 
 ---
 
-### Задача 9: Счёт, публичный API и полный гейт паритета
+### Task 9: Счёт, публичный API и полный гейт паритета
 
 **Files:**
 - Create: `rust/humanizer-core/src/score.rs`
@@ -736,7 +736,7 @@ git commit -m "feat(rust): счёт чистоты, публичный API и п
 
 ---
 
-### Задача 10: CLI
+### Task 10: CLI
 
 **Files:**
 - Create: `rust/humanizer-cli/Cargo.toml`, `rust/humanizer-cli/src/main.rs`
@@ -807,7 +807,7 @@ git commit -m "feat(rust): CLI с аргументами и JSON как у scan.
 
 ---
 
-### Задача 11: Встраивание в thunderbolt
+### Task 11: Встраивание в thunderbolt
 
 **Files (репозиторий `c:/dev/thunderbolt`, ветка форка):**
 - Modify: `src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`
@@ -857,7 +857,7 @@ git commit -m "feat: проверка черновика письма через
 
 ---
 
-### Задача 12: PR в апстрим
+### Task 12: PR в апстрим
 
 **Files:**
 - Create: `rust/README.md` (если не дописан в задаче 1), запись в `CHANGELOG.md`
