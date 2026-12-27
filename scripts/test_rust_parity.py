@@ -47,7 +47,9 @@ RUST_DIR = ROOT / "rust"
 sys.path.insert(0, str(ROOT / "skills" / "humanizer-ru" / "scripts"))
 
 from humanizer_metrics import mask_foreign, strip_foreign  # noqa: E402
+from humanizer_metrics.burstiness import _word_count  # noqa: E402
 from humanizer_metrics.markers import scan_hard_bans, scan_markers  # noqa: E402
+from razdel import sentenize  # noqa: E402
 
 CORPUS_DIRS = ("raw", "human", "humanized", "literary", "modern")
 
@@ -117,6 +119,18 @@ def _compute_markers(text: str) -> dict:
     }
 
 
+def _compute_segment(text: str) -> dict:
+    """Границы предложений и счёт слов — `razdel.sentenize` + `_word_count`
+    из `humanizer_metrics.burstiness` (то же, что использует `rhythm()`).
+
+    Сравниваются ТЕКСТЫ предложений, не позиции: в отличие от markers
+    (Python считает в кодовых точках, Rust — в байтах, нужен перевод), здесь
+    обе стороны режут один и тот же текст на подстроки, а подстроки сравнимы
+    как строки один в один, без пересчёта смещений."""
+    sents = [s.text for s in sentenize(text)]
+    return {"sentences": sents, "word_counts": [_word_count(s) for s in sents]}
+
+
 @dataclass
 class ModuleSpec:
     cases: Callable[[], list[tuple[str, str]]]
@@ -134,6 +148,7 @@ MODULES: dict[str, ModuleSpec] = {
     "markdown-cases": ModuleSpec(cases=_markdown_boundary_cases, compute=_compute_markdown,
                                   rust_module="markdown"),
     "markers": ModuleSpec(cases=_corpus_cases, compute=_compute_markers),
+    "segment": ModuleSpec(cases=_corpus_cases, compute=_compute_segment),
 }
 
 

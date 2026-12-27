@@ -9,3 +9,5 @@ pub mod lang;
 pub mod markdown;
 #[cfg(feature = "ru")]
 pub mod markers;
+#[cfg(feature = "ru")]
+pub mod segment;

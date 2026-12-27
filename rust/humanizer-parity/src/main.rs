@@ -49,6 +49,20 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "markers": scan_json(&humanizer_core::markers::scan_markers(&masked)),
             })
         }
+        // Сравнение идёт по ТЕКСТУ предложений и счёту слов, не по позициям:
+        // в отличие от markers (где Python считает в кодовых точках, а Rust
+        // в байтах и нужен перевод), здесь оба счёта срезают один и тот же
+        // текст на подстроки, и подстроки сравнимы как строки напрямую.
+        "segment" => {
+            let sentences = humanizer_core::segment::sentences(&text);
+            let word_counts: Vec<usize> =
+                sentences.iter().map(|s| humanizer_core::segment::count_words(s)).collect();
+            serde_json::json!({
+                "file": path,
+                "sentences": sentences,
+                "word_counts": word_counts,
+            })
+        }
         other => return Err(format!("неизвестный модуль: {other}")),
     };
     Ok(value)
