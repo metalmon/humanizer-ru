@@ -47,6 +47,7 @@ RUST_DIR = ROOT / "rust"
 sys.path.insert(0, str(ROOT / "skills" / "humanizer-ru" / "scripts"))
 
 from humanizer_metrics import mask_foreign, strip_foreign  # noqa: E402
+from humanizer_metrics.markers import scan_hard_bans, scan_markers  # noqa: E402
 
 CORPUS_DIRS = ("raw", "human", "humanized", "literary", "modern")
 
@@ -79,6 +80,34 @@ def _compute_markdown(text: str) -> dict:
     return {"mask": mask_foreign(text), "strip": strip_foreign(text)}
 
 
+def _compute_markers(text: str) -> dict:
+    """Хард-баны и маркеры поверх `mask_foreign(text)` — тот же вход, что в
+    `humanizer_metrics.analyze`. Позиции Python считает в кодовых точках
+    (индексы строки), Rust — в байтах (см. markers.rs); сравнивать их сырыми
+    нельзя, поэтому здесь позиции Python переводятся в байтовые смещения той
+    же UTF-8 строки перед сверкой с ответом humanizer-parity."""
+    masked = mask_foreign(text)
+
+    def to_bytes(codepoint_pos: int) -> int:
+        return len(masked[:codepoint_pos].encode("utf-8"))
+
+    def hits_to_json(hits):
+        return [
+            {
+                "category": h.category,
+                "name": h.marker,
+                "count": h.count,
+                "positions": [to_bytes(p) for p in h.positions],
+            }
+            for h in hits
+        ]
+
+    return {
+        "hard_bans": hits_to_json(scan_hard_bans(masked)),
+        "markers": hits_to_json(scan_markers(masked)),
+    }
+
+
 @dataclass
 class ModuleSpec:
     cases: Callable[[], list[tuple[str, str]]]
@@ -95,13 +124,14 @@ MODULES: dict[str, ModuleSpec] = {
     # длиннее открывающей, тильды не закрывают кавычки и т.п.).
     "markdown-cases": ModuleSpec(cases=_markdown_boundary_cases, compute=_compute_markdown,
                                   rust_module="markdown"),
+    "markers": ModuleSpec(cases=_corpus_cases, compute=_compute_markers),
 }
 
 
 def build_binary(cargo: str) -> Path:
     res = subprocess.run(
         [cargo, "build", "--release", "-p", "humanizer-parity"],
-        cwd=RUST_DIR, capture_output=True, text=True, check=False,
+        cwd=RUST_DIR, capture_output=True, text=True, encoding="utf-8", check=False,
     )
     if res.returncode != 0:
         print(res.stdout)
@@ -131,7 +161,7 @@ def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tup
     rust_module = spec.rust_module or name
     res = subprocess.run(
         [str(binary), "--module", rust_module, *map(str, temp_paths)],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, encoding="utf-8", check=False,
     )
     if res.returncode != 0:
         return 0, len(cases), [f"[{name}] humanizer-parity упал:\n{res.stderr}"]

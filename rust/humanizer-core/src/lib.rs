@@ -7,3 +7,5 @@
 
 pub mod lang;
 pub mod markdown;
+#[cfg(feature = "ru")]
+pub mod markers;
