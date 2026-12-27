@@ -192,7 +192,9 @@ git commit -m "feat(rust): генератор правил --rust и русск�
 
 **Interfaces:**
 - Consumes: `markdown::mask_foreign` (задача 1), `lang::ru::rules::{HARD_BANS, MARKERS, FREQ_BANS, GENRE_MUTED_BANS, GENRE_MUTED_CATEGORIES}` (задача 2).
-- Produces: `struct MarkerHit { category: String, name: String, count: usize, spans: Vec<Span> }`, `struct Span { start: usize, end: usize }` (байты), `struct MarkerScan { hits: Vec<MarkerHit>, truncated: bool }`, `markers::scan_hard_bans(masked: &str) -> MarkerScan`, `markers::scan_markers(masked: &str) -> MarkerScan`. Поле `truncated` поднимается в задачу 9: `true` означает, что движок упёрся в объявленный предел возвратов и список попаданий неполон — задача 9 обязана положить это в `warning` и в `unmeasured`, молчаливое усечение запрещено анти-целью спецификации, `markers::effective_hard_bans(hits: Vec<MarkerHit>, words: usize) -> Vec<MarkerHit>`, `markers::mute_by_genre(hits: Vec<MarkerHit>, genre: &str, table: &[(&str, &[&str])]) -> Vec<MarkerHit>`. Жанр здесь строка, как в Python; перечисление `Genre` появляется в задаче 9 и отдаёт сюда `Genre::as_str()`.
+- Produces: `struct MarkerHit { category: String, name: String, count: usize, spans: Vec<Span> }`, `struct Span { start: usize, end: usize }` (байты), `struct MarkerScan { hits: Vec<MarkerHit>, truncated: bool }`, `markers::scan_hard_bans(masked: &str) -> MarkerScan`, `markers::scan_markers(masked: &str) -> MarkerScan`, `markers::effective_hard_bans(hits: Vec<MarkerHit>, words: usize) -> Vec<MarkerHit>`, `markers::mute_by_genre(hits: Vec<MarkerHit>, genre: &str, table: &[(&str, &[&str])]) -> Vec<MarkerHit>`.
+
+Поле `truncated` поднимается в задачу 9: `true` означает, что движок упёрся в объявленный предел возвратов и список попаданий неполон. Задача 9 обязана положить это в `warning` и в `unmeasured` — молчаливое усечение запрещено анти-целью спецификации. Жанр здесь строка, как в Python; перечисление `Genre` появляется в задаче 9 и отдаёт сюда `Genre::as_str()`.
 
 - [ ] **Шаг 1: Написать падающий тест**
 
