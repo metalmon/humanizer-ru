@@ -109,7 +109,7 @@ Expected: FAIL
 - [ ] **Шаг 8: Прогнать харнесс**
 
 Run: `python scripts/test_rust_parity.py --module markdown`
-Expected: PASS — 51 файл без расхождений.
+Expected: PASS — 48 файлов без расхождений.
 
 - [ ] **Шаг 9: Добавить джобу `rust` в CI**
 
@@ -266,7 +266,7 @@ Expected: PASS. Если тест на патологический вход н�
 `humanizer-parity --module markers` печатает категории, имена, счётчики и позиции; харнесс сверяет их с `scan_hard_bans`/`scan_markers` из Python. Позиции Python в кодовых точках, Rust в байтах — конвертировать на стороне харнесса.
 
 Run: `python scripts/test_rust_parity.py --module markers`
-Expected: PASS — 193 паттерна, 51 файл, расхождений нет.
+Expected: PASS — 193 паттерна, 48 файлов, расхождений нет.
 
 - [ ] **Шаг 6: Коммит**
 
@@ -725,7 +725,7 @@ Expected: PASS во всех тестах крейта.
 `--all` прогоняет корпус во всех пяти жанрах плюс 11 синтетических случаев из `SYNTHETIC` в `scripts/test_web_parity.py` (`markdown`, `ranges`, `idioms`, `copy_paste`, `sterile`, `lexical`, `repeats`, `abbr_end`, `numbered`, `md_link`, `dialog_slash`). Балл сравнивается так же, как в `test_web_parity.py:147-151`: ожидаемый пересобирается из штрафов без причины «номинальность», полоса считается по нему. Любое несовпадение полосы — падение.
 
 Run: `python scripts/test_rust_parity.py --all`
-Expected: PASS — 51 файл × 5 жанров и 11 синтетических случаев.
+Expected: PASS — 48 файлов × 5 жанров и 11 синтетических случаев.
 
 - [ ] **Шаг 7: Коммит**
 
