@@ -51,14 +51,14 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST_DIR = ROOT / "rust"
 sys.path.insert(0, str(ROOT / "skills" / "humanizer-ru" / "scripts"))
 
-from humanizer_metrics import mask_foreign, strip_foreign  # noqa: E402
+from humanizer_metrics import cyrillic_share, mask_foreign, scan_report, strip_foreign  # noqa: E402
 from humanizer_metrics.burstiness import _word_count, rhythm  # noqa: E402
 from humanizer_metrics.editorial import readiness, readiness_lines  # noqa: E402
 from humanizer_metrics.lexical import lexical_stats  # noqa: E402
-from humanizer_metrics.markers import scan_hard_bans, scan_markers  # noqa: E402
+from humanizer_metrics.markers import GENRES, scan_hard_bans, scan_markers  # noqa: E402
 from humanizer_metrics.morphology import _is_cyrillic_word, get_morph, morph_stats  # noqa: E402
 from humanizer_metrics.repeats import repeat_stats  # noqa: E402
-from humanizer_metrics.score import NV_PENALTY_MAX, NV_TARGET  # noqa: E402
+from humanizer_metrics.score import BAND_CLEAN, NV_PENALTY_MAX, NV_TARGET, _band  # noqa: E402
 from humanizer_metrics.structure import structure_stats  # noqa: E402
 from razdel import sentenize, tokenize  # noqa: E402
 
@@ -232,6 +232,102 @@ def _compute_readiness(text: str) -> dict:
     }
 
 
+def _synthetic_cases() -> list[tuple[str, str]]:
+    """11 синтетических случаев из `scripts/test_web_parity.py` (`SYNTHETIC`) —
+    границы Markdown, ложные диапазоны, устойчивые выражения, артефакты
+    копипасты, стерильность, токенизация лексики, повтор фраз, аббревиатура в
+    конце предложения, нумерованный список, ссылка Markdown, диалог со слэшем.
+
+    Импортом (exec_module), не копией: это ровно те стыки, на которых ломаются
+    порты и которых нет в `eval/corpus`, и копия разошлась бы с эталоном,
+    который она должна проверять. `test_web_parity.py` при импорте ничего не
+    исполняет (весь прогон под `if __name__ == "__main__"`).
+    """
+    spec = importlib.util.spec_from_file_location(
+        "_test_web_parity_for_rust_parity", ROOT / "scripts" / "test_web_parity.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return [(f"[{name}]", text) for name, text in module.SYNTHETIC.items()]
+
+
+# Полоса вердикта в машинный ключ. Словарь строится из самого `_band`, а не из
+# выписанных руками «чисто»/«правка»/«рерайт»: переименование полосы в
+# score.py должно ронять сверку, а не тихо расходиться с Rust (где русских
+# названий полос нет вовсе — генератор правил их не экспортирует, см.
+# doc-комментарий rust/humanizer-core/src/score.rs).
+BAND_NAMES = {_band(100): "clean", _band(BAND_CLEAN - 1): "edit", _band(0): "rewrite"}
+assert len(BAND_NAMES) == 3, f"_band отдал не три разных полосы: {BAND_NAMES}"
+# Тот же префикс, которым отбирает причину «номинальность»
+# `scripts/test_web_parity.py` (NV_REASON_PREFIX) и Rust-бинарь.
+NV_REASON_PREFIX = "номинальность"
+
+
+def _compute_scan(text: str, genre: str) -> dict:
+    """Полный отчёт сканера — `scan_report(text, genre)`.
+
+    Балл и полосу НЕЛЬЗЯ требовать точно целиком: `score.py:244` считает штраф
+    за номинальность от `noun_verb_ratio`, а полосы — жёсткие отсечки на 85 и
+    60, поэтому любое расхождение в ранжировании разборов (объявленный допуск
+    задачи 8, `rust/PARITY.md`) двигает и балл, и полосу. Форма проверки — та
+    же, что в `scripts/test_web_parity.py:147-151`:
+
+    - `score_wo_nv` — балл, пересобранный из штрафов БЕЗ причины
+      «номинальность» и зажатый в [0, 100] (собирается из штрафов ДО зажима:
+      у очень грязного текста счёт уходит в минус, и прибавка к зажатому нулю
+      дала бы ложный разрыв), — сверяется точно;
+    - `band` — полоса, посчитанная по `score_wo_nv`, — сверяется точно, и
+      любое расхождение валит гейт;
+    - `nv_penalty`, `noun_verb_ratio` и сам `score` — в допуске,
+      объявленном в `rust/PARITY.md` (`ModuleSpec.tolerant` ниже).
+
+    `penalties` сверяются дословно, тоже без причины «номинальность»: строки
+    собираются теми же f-строками и из тех же чисел, что и сами штрафы, так
+    что расхождение в строке — это расхождение в расчёте.
+
+    `unmeasured` у Python пуст всегда: морфология есть, а предела возвратов у
+    `re` не существует. Поэтому любой непустой `unmeasured` у Rust на корпусе
+    — настоящая находка (молчаливое усечение), а не ожидаемое расхождение.
+    Позиции, как и в `_compute_markers`/`_compute_readiness`, переводятся из
+    кодовых точек в байты.
+    """
+    rep = scan_report(text, genre)
+    masked = mask_foreign(text)
+
+    def to_bytes(source: str, codepoint_pos: int) -> int:
+        return len(source[:codepoint_pos].encode("utf-8"))
+
+    def hits(items: list) -> list[dict]:
+        return [{"category": h.category, "name": h.marker, "count": h.count,
+                 "positions": [to_bytes(masked, p) for p in h.positions]} for h in items]
+
+    nv_penalty = sum(-pts for reason, pts in rep.score.penalties
+                     if reason.startswith(NV_REASON_PREFIX))
+    score_wo_nv = max(0, min(100, 100 + sum(pts for reason, pts in rep.score.penalties
+                                            if not reason.startswith(NV_REASON_PREFIX))))
+    return {
+        "score": rep.score.score,
+        "score_wo_nv": score_wo_nv,
+        "band": BAND_NAMES[_band(score_wo_nv)],
+        "nv_penalty": nv_penalty,
+        "noun_verb_ratio": rep.report.morph.noun_verb_ratio,
+        "penalties": [{"reason": r, "points": p} for r, p in rep.score.penalties
+                      if not r.startswith(NV_REASON_PREFIX)],
+        "notes": list(rep.score.notes),
+        "genre": rep.genre,
+        "words": rep.report.rhythm.words,
+        "hard_bans": hits(rep.hard_bans),
+        "markers": hits(rep.markers),
+        "muted_by_genre": {"hard_bans": rep.muted_bans, "markers": rep.muted_markers},
+        "readiness": [{"kind": h["kind"], "start": to_bytes(text, h["start"]),
+                       "end": to_bytes(text, h["end"]), "text": h["text"]} for h in rep.readiness],
+        "cyrillic": cyrillic_share(text),
+        "warning": rep.as_dict().get("warning"),
+        "unmeasured": [],
+    }
+
+
 def _compute_segment(text: str) -> dict:
     """Границы предложений и счёт слов — `razdel.sentenize` + `_word_count`
     из `humanizer_metrics.burstiness` (то же, что использует `rhythm()`).
@@ -328,6 +424,51 @@ MODULES: dict[str, ModuleSpec] = {
                            bitwise=("mattr_bits",)),
     "repeats": ModuleSpec(cases=_corpus_cases, compute=_compute_repeats),
     "readiness": ModuleSpec(cases=_corpus_cases, compute=_compute_readiness),
+    # Сборка целиком: балл, полоса, причины, заметки, границы измерения — в
+    # каждом из ПЯТИ жанров (жанр снимает часть банов и категорий, а в
+    # news/academic/legal ещё и штраф за лексическое разнообразие: на одном
+    # жанре эти ветки не проверены вовсе).
+    #
+    # `score_wo_nv`, `band`, `penalties`, `notes`, `cyrillic`, `readiness`,
+    # `warning` и `unmeasured` допуска НЕ имеют — сверяются точно, и любое
+    # расхождение полосы валит гейт. В допуске только морфология, и ровно по
+    # базовым линиям из `rust/PARITY.md`.
+    #
+    # Корпус и синтетика разведены по разным записям намеренно: базовая линия
+    # `noun_verb_ratio` = 2.42 измерена на КОРПУСЕ (задача 8) и здесь держится
+    # там же, где измерена. На синтетике она другая, см. соседний блок —
+    # растянуть корпусную линию до синтетической значило бы отменить тесную
+    # проверку там, где она работает.
+    **{
+        f"scan-{genre}": ModuleSpec(
+            cases=_corpus_cases,
+            compute=(lambda text, g=genre: _compute_scan(text, g)),
+            rust_module=f"scan:{genre}",
+            tolerant={"score": 1, "nv_penalty": 1, "noun_verb_ratio": 2.42},
+        )
+        for genre in GENRES
+    },
+    # Те же пять жанров на 11 синтетических случаях из test_web_parity.py.
+    # Отличие одно: базовая линия `noun_verb_ratio`. Случай `[lexical]` —
+    # двенадцать повторов одних только словарно НЕИЗВЕСТНЫХ форм, и на двух из
+    # них ранжирование предсказанных разборов расходится целиком: «нибудь»
+    # (pymorphy3 → VERB «нибыть», rs-morphy4 → ADVB «нибудь») и «за́мок» с
+    # комбинируемым ударением (pymorphy3 → VERB «за́мокнуть», rs-morphy4 →
+    # NOUN «за́мка»). Глаголы схлопываются в ноль, и отношение становится
+    # равным числу существительных: 6.0 против 144.0. Токенизация при этом
+    # совпадает (240 токенов с обеих сторон) — расходится именно ранжирование,
+    # тот же класс расхождения, что уже объявлен в rust/PARITY.md.
+    # Важно: на САМ БАЛЛ это не влияет — штраф упирается в NV_PENALTY_MAX с
+    # обеих сторон, поэтому `nv_penalty` и `score` остаются в допуске 1.
+    **{
+        f"scan-synth-{genre}": ModuleSpec(
+            cases=_synthetic_cases,
+            compute=(lambda text, g=genre: _compute_scan(text, g)),
+            rust_module=f"scan:{genre}",
+            tolerant={"score": 1, "nv_penalty": 1, "noun_verb_ratio": 138.0},
+        )
+        for genre in GENRES
+    },
 }
 
 
@@ -634,7 +775,17 @@ def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) 
         ("ПРЕВЫШЕНО." if median_penalty > 1 else "Не превышено."),
         "",
     ]
-    report_path.write_text("\n".join(lines), encoding="utf-8")
+    # Раздел задачи 9 (полный гейт сборки) ведётся руками и живёт в том же
+    # файле ВЫШЕ морфологического заголовка — перегенерация морфологии обязана
+    # его сохранить, иначе `--report` молча стирал бы объявленные базовые линии
+    # гейта вместе с объяснением, откуда они взялись.
+    head = ""
+    if report_path.exists():
+        existing = report_path.read_text(encoding="utf-8")
+        marker = lines[0]
+        if marker in existing:
+            head = existing[: existing.index(marker)]
+    report_path.write_text(head + "\n".join(lines), encoding="utf-8")
 
 
 def main() -> int:

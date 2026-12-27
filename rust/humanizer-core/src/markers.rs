@@ -26,6 +26,53 @@ pub struct Span {
     pub end: usize,
 }
 
+/// Ближайшая граница символа не правее `byte` (и не правее конца строки).
+/// Спаны самого крейта всегда на границе символа, но `Span` — публичная
+/// структура с публичными полями: хост волен собрать её руками, и тогда
+/// `&text[..byte]` паниковал бы посреди символа. Крейт не паникует на вход
+/// хоста, поэтому смещение округляется вниз.
+fn floor_boundary(text: &str, byte: usize) -> usize {
+    let mut byte = byte.min(text.len());
+    while !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    byte
+}
+
+impl Span {
+    /// Тот же диапазон в КОДОВЫХ ТОЧКАХ — единицы, в которых считает позиции
+    /// Python (`markers.py:MarkerHit.positions`).
+    ///
+    /// `text` обязан быть тем же текстом, по которому спан получен.
+    pub fn to_chars(&self, text: &str) -> Span {
+        let count = |byte: usize| text[..floor_boundary(text, byte)].chars().count();
+        Span {
+            start: count(self.start),
+            end: count(self.end),
+        }
+    }
+
+    /// Тот же диапазон в единицах UTF-16 — то, чем меряют смещения JS, Java,
+    /// C# и Win32 (`String.prototype.slice`, `TextRange`).
+    ///
+    /// Суррогатная пара не делится: считаются ЦЕЛЫЕ символы, и символ вне BMP
+    /// добавляет к счёту сразу 2 (`char::len_utf16`). Поэтому граница никогда
+    /// не приходится на середину пары — ни для эмодзи, ни для любого другого
+    /// символа за пределами BMP.
+    pub fn to_utf16(&self, text: &str) -> Span {
+        let count = |byte: usize| {
+            text[..floor_boundary(text, byte)]
+                .chars()
+                .map(char::len_utf16)
+                .sum()
+        };
+        Span {
+            start: count(self.start),
+            end: count(self.end),
+        }
+    }
+}
+
 /// Одно попадание бана/маркера: как `markers.py:MarkerHit`, но `marker` здесь
 /// назван `name` (см. интерфейс задачи 3) и позиции — байтовые, а не
 /// кодоточечные.

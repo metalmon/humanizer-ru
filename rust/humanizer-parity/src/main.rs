@@ -190,9 +190,117 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "lines": humanizer_core::readiness::lines(&scan.hits),
             })
         }
+        // Полный отчёт сканера — `scan_report(text, genre)` в Python.
+        // Жанр едет в имени модуля (`scan:academic`): перечисление `Genre`
+        // неизвестного жанра не допускает, строковый разбор живёт тут, в CLI.
+        //
+        // Что печатается и почему именно так (гейт паритета, задача 9):
+        // балл и полоса ЦЕЛИКОМ недостижимы одновременно с допуском на
+        // морфологию — `score.py:244` считает штраф за номинальность от
+        // `noun_verb_ratio`, а полосы это жёсткие отсечки, так что любое
+        // расхождение в ранжировании разборов двигает и балл, и полосу.
+        // Поэтому, ровно как в `scripts/test_web_parity.py:147-151`:
+        // - `score_wo_nv` — балл, пересобранный из штрафов БЕЗ причины
+        //   «номинальность», сверяется точно;
+        // - `band` — полоса, посчитанная от `score_wo_nv` той же
+        //   `Band::from_score`, что и настоящая полоса отчёта, сверяется точно;
+        // - `nv_penalty`, `noun_verb_ratio` и сам `score` — в объявленном
+        //   допуске (`rust/PARITY.md`).
+        scan if scan.starts_with("scan:") => {
+            let genre = match &scan["scan:".len()..] {
+                "marketing" => humanizer_core::Genre::Marketing,
+                "academic" => humanizer_core::Genre::Academic,
+                "legal" => humanizer_core::Genre::Legal,
+                "fiction" => humanizer_core::Genre::Fiction,
+                "news" => humanizer_core::Genre::News,
+                other => return Err(format!("неизвестный жанр: {other}")),
+            };
+            let report = scanner().scan(&text, genre);
+            let nv_penalty: i32 = report
+                .penalties
+                .iter()
+                .filter(|(reason, _)| reason.starts_with(NV_REASON_PREFIX))
+                .map(|(_, points)| -points)
+                .sum();
+            let score_wo_nv = (100
+                + report
+                    .penalties
+                    .iter()
+                    .filter(|(reason, _)| !reason.starts_with(NV_REASON_PREFIX))
+                    .map(|(_, points)| points)
+                    .sum::<i32>())
+            .clamp(0, 100);
+            serde_json::json!({
+                "file": path,
+                "score": report.score,
+                "score_wo_nv": score_wo_nv,
+                "band": band_name(humanizer_core::Band::from_score(score_wo_nv as u8)),
+                "nv_penalty": nv_penalty,
+                "noun_verb_ratio": report.morph.map(|m| m.noun_verb_ratio),
+                "penalties": report.penalties.iter()
+                    .filter(|(reason, _)| !reason.starts_with(NV_REASON_PREFIX))
+                    .map(|(reason, points)| serde_json::json!({"reason": reason, "points": points}))
+                    .collect::<Vec<_>>(),
+                "notes": report.notes,
+                "genre": genre.as_str(),
+                "words": report.words,
+                "hard_bans": hits_json(&report.hard_bans),
+                "markers": hits_json(&report.markers),
+                "muted_by_genre": {
+                    "hard_bans": report.muted_by_genre.0,
+                    "markers": report.muted_by_genre.1,
+                },
+                "readiness": report.readiness.iter().map(|h| serde_json::json!({
+                    "kind": h.kind,
+                    "start": h.span.start,
+                    "end": h.span.end,
+                    "text": h.text,
+                })).collect::<Vec<_>>(),
+                "cyrillic": report.cyrillic,
+                "warning": report.warning,
+                "unmeasured": report.unmeasured,
+            })
+        }
         other => return Err(format!("неизвестный модуль: {other}")),
     };
     Ok(value)
+}
+
+/// Начало причины штрафа за номинальность — `score.py:247` строит её как
+/// `f"номинальность (сущ./глаг.=...)"`, а `scripts/test_web_parity.py`
+/// отбирает её тем же префиксом (`NV_REASON_PREFIX`).
+const NV_REASON_PREFIX: &str = "номинальность";
+
+/// Полоса в машинный ключ. Русские названия полос (`score.py:_band`)
+/// генератор правил не экспортирует, поэтому в Rust их нет вовсе (см.
+/// doc-комментарий `score.rs`); отображение «чисто» -> «clean» делает
+/// харнесс на стороне Python, где эти строки и живут.
+fn band_name(band: humanizer_core::Band) -> &'static str {
+    match band {
+        humanizer_core::Band::Clean => "clean",
+        humanizer_core::Band::Edit => "edit",
+        humanizer_core::Band::Rewrite => "rewrite",
+    }
+}
+
+fn hits_json(hits: &[humanizer_core::markers::MarkerHit]) -> Vec<serde_json::Value> {
+    hits.iter()
+        .map(|h| {
+            serde_json::json!({
+                "category": h.category,
+                "name": h.name,
+                "count": h.count,
+                "positions": h.spans.iter().map(|s| s.start).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+/// Один `Scanner` на процесс: он прогревает скомпилированные регексы и
+/// словарь морфологии, а харнесс зовёт бинарь со списком файлов сразу.
+fn scanner() -> &'static humanizer_core::Scanner {
+    static SCANNER: std::sync::OnceLock<humanizer_core::Scanner> = std::sync::OnceLock::new();
+    SCANNER.get_or_init(humanizer_core::Scanner::ru)
 }
 
 fn main() -> ExitCode {
