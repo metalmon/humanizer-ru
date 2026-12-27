@@ -37,15 +37,47 @@ pub struct MarkerHit {
     pub spans: Vec<Span>,
 }
 
+/// Результат одного прогона сканера по всем паттернам категории (хард-баны
+/// или маркеры). `truncated` — честный сигнал наружу: хотя бы один паттерн
+/// упёрся в [`MAX_BACKTRACKS`] и не досмотрел текст до конца, поэтому
+/// `hits`/`count` могут быть НЕДОСЧИТАНЫ относительно Python (у `re` такого
+/// предела нет). Именованная структура, а не кортеж `(Vec<MarkerHit>, bool)`:
+/// задача 9 обязана поднять этот флаг в `warning`/`unmeasured` отчёта, а
+/// `.1` на стыке двух задач — источник молчаливо забытых полей.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkerScan {
+    pub hits: Vec<MarkerHit>,
+    pub truncated: bool,
+}
+
+/// Предел числа возвратов (backtracking) на один поиск следующего совпадения
+/// в `fancy-regex`. Задан явно через `RegexBuilder`, а не оставлен
+/// библиотечным значением по умолчанию: умолчание — деталь реализации
+/// зависимости, которая может измениться в любой будущей версии `fancy-regex`
+/// без предупреждения, а контракт этого модуля (предсказуемое время ИЛИ
+/// честно объявленное `truncated = true`, но никогда не зависание и не
+/// паника) обязан быть стабильным сам по себе, а не плыть вместе с чужим
+/// умолчанием.
+///
+/// Значение численно совпадает с текущим умолчанием fancy-regex 0.22
+/// (`RegexOptionsBuilder::backtrack_limit`, см. `src/lib.rs:683` пакета) —
+/// измерено как достаточное на двух контрольных входах по ~200 КБ каждый
+/// (`tests/markers.rs`): патологическом (20 000 повторов «не просто », все
+/// 21 хард-бан проходят весь текст без единого исчерпания лимита, худший
+/// случай ушёл в 1.08 с на одно попытку поиска) и на реалистичной длинной
+/// прозе (повтор настоящего предложения с живыми банами внутри). Текст
+/// длиннее на порядок — валидный повод этот предел выше не поднимать, а
+/// получить и прочитать `truncated = true`.
+const MAX_BACKTRACKS: usize = 1_000_000;
+
 fn compile(pattern: &str) -> Regex {
     // Паттерны приходят из сгенерированного rules.rs (задача 2), который сам
     // сверяется с Python; ошибка компиляции здесь — баг в генераторе или в
     // этом модуле, а не во входных данных хоста, поэтому паника на старте
     // процесса уместна (в отличие от паники на самом поиске, см. find_all).
-    // Лимит отката оставлен библиотечным (1_000_000 в fancy-regex 0.22) — на
-    // патологическом вводе (`pathological_input_finishes_in_time`) его
-    // хватает, чтобы уложиться в бюджет теста без доп. настройки.
-    Regex::new(pattern)
+    fancy_regex::RegexBuilder::new(pattern)
+        .backtrack_limit(MAX_BACKTRACKS)
+        .build()
         .unwrap_or_else(|e| panic!("паттерн из rules.rs не скомпилировался: {pattern:?}: {e}"))
 }
 
@@ -85,27 +117,34 @@ static MARKER_REGEXES: LazyLock<Vec<CompiledMarker>> = LazyLock::new(|| {
 });
 
 /// Непересекающиеся совпадения `re` в `text`, в порядке возрастания позиции —
-/// как `re.finditer` в Python. На `Err` (упор в библиотечный лимит возвратов
-/// `fancy-regex`) поиск останавливается на уже найденном, не паникуя: движок
-/// не отдаёт на откуп хосту решение о панике на его собственном тексте.
-fn find_all(regex: &Regex, text: &str) -> Vec<Span> {
+/// как `re.finditer` в Python. На `Err` (упор в [`MAX_BACKTRACKS`]) поиск
+/// останавливается на уже найденном и возвращает `truncated = true`: у
+/// Python `re` такого предела нет и он эти совпадения находит, поэтому
+/// дальнейшие позиции в `text` для ЭТОГО паттерна остаются непросмотренными
+/// — count ниже настоящего, и об этом нужно сказать вызывающему, а не
+/// проглотить молча через `break` без сигнала.
+fn find_all(regex: &Regex, text: &str) -> (Vec<Span>, bool) {
     let mut spans = Vec::new();
     for found in regex.find_iter(text) {
         match found {
             Ok(m) => spans.push(Span { start: m.start(), end: m.end() }),
-            Err(_) => break,
+            Err(_) => return (spans, true),
         }
     }
-    spans
+    (spans, false)
 }
 
 /// Находит конструкции из HARD BANS. Любое попадание — провал (до частотных
-/// порогов, см. [`effective_hard_bans`]).
-pub fn scan_hard_bans(masked: &str) -> Vec<MarkerHit> {
-    HARD_BAN_REGEXES
+/// порогов, см. [`effective_hard_bans`]). `truncated` в результате — `true`,
+/// если хотя бы один бан не досмотрел `masked` до конца (см. [`find_all`]);
+/// задача 9 обязана прокинуть этот флаг дальше, в отчёт.
+pub fn scan_hard_bans(masked: &str) -> MarkerScan {
+    let mut truncated = false;
+    let hits = HARD_BAN_REGEXES
         .iter()
         .filter_map(|ban| {
-            let spans = find_all(&ban.regex, masked);
+            let (spans, trunc) = find_all(&ban.regex, masked);
+            truncated |= trunc;
             (!spans.is_empty()).then(|| MarkerHit {
                 category: "HARD BAN".to_string(),
                 name: ban.name.to_string(),
@@ -113,16 +152,20 @@ pub fn scan_hard_bans(masked: &str) -> Vec<MarkerHit> {
                 spans,
             })
         })
-        .collect()
+        .collect();
+    MarkerScan { hits, truncated }
 }
 
-/// Прогоняет лексические категории «Быстрого сканера». Возвращает только
-/// попадания, в порядке категорий и паттернов из `rules.rs`.
-pub fn scan_markers(masked: &str) -> Vec<MarkerHit> {
-    MARKER_REGEXES
+/// Прогоняет лексические категории «Быстрого сканера». `hits` — только
+/// попадания, в порядке категорий и паттернов из `rules.rs`; `truncated` —
+/// как в [`scan_hard_bans`], но по таблице `MARKERS`.
+pub fn scan_markers(masked: &str) -> MarkerScan {
+    let mut truncated = false;
+    let hits = MARKER_REGEXES
         .iter()
         .filter_map(|marker| {
-            let spans = find_all(&marker.regex, masked);
+            let (spans, trunc) = find_all(&marker.regex, masked);
+            truncated |= trunc;
             (!spans.is_empty()).then(|| MarkerHit {
                 category: marker.category.to_string(),
                 name: marker.name.to_string(),
@@ -130,7 +173,8 @@ pub fn scan_markers(masked: &str) -> Vec<MarkerHit> {
                 spans,
             })
         })
-        .collect()
+        .collect();
+    MarkerScan { hits, truncated }
 }
 
 /// Хард-баны после частотных порогов ([`FREQ_BANS`]): то, что реально

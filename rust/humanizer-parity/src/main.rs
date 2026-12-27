@@ -12,23 +12,24 @@ use std::fs;
 use std::io::Write;
 use std::process::ExitCode;
 
-/// Попадание в сравнимый JSON: те же поля, что у `markers.py:MarkerHit`
-/// (category, marker/name, count, positions) — только позиции здесь это
-/// старт каждого совпадения в БАЙТАХ, а не в кодовых точках, как у Python.
-/// Харнесс переводит позиции Python в байты перед сверкой (см. `scripts/test_rust_parity.py`).
-fn hits_json(hits: &[humanizer_core::markers::MarkerHit]) -> serde_json::Value {
-    serde_json::Value::Array(
-        hits.iter()
-            .map(|h| {
-                serde_json::json!({
-                    "category": h.category,
-                    "name": h.name,
-                    "count": h.count,
-                    "positions": h.spans.iter().map(|s| s.start).collect::<Vec<_>>(),
-                })
-            })
-            .collect(),
-    )
+/// `MarkerScan` в сравнимый JSON: `hits` — те же поля, что у
+/// `markers.py:MarkerHit` (category, marker/name, count, positions, только
+/// позиции здесь это старт совпадения в БАЙТАХ, а не в кодовых точках, как у
+/// Python; харнесс переводит позиции Python в байты перед сверкой, см.
+/// `scripts/test_rust_parity.py`), плюс `truncated` — флаг, что хотя бы один
+/// паттерн упёрся в лимит возвратов `fancy-regex` и не досчитал совпадения.
+/// У Python `re` такого предела нет, поэтому харнесс всегда ждёт `false`:
+/// любое `true` в ответе Rust на корпусе — находка, а не ожидаемое расхождение.
+fn scan_json(scan: &humanizer_core::markers::MarkerScan) -> serde_json::Value {
+    serde_json::json!({
+        "hits": scan.hits.iter().map(|h| serde_json::json!({
+            "category": h.category,
+            "name": h.name,
+            "count": h.count,
+            "positions": h.spans.iter().map(|s| s.start).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "truncated": scan.truncated,
+    })
 }
 
 fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
@@ -44,8 +45,8 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
             let masked = humanizer_core::markdown::mask_foreign(&text);
             serde_json::json!({
                 "file": path,
-                "hard_bans": hits_json(&humanizer_core::markers::scan_hard_bans(&masked)),
-                "markers": hits_json(&humanizer_core::markers::scan_markers(&masked)),
+                "hard_bans": scan_json(&humanizer_core::markers::scan_hard_bans(&masked)),
+                "markers": scan_json(&humanizer_core::markers::scan_markers(&masked)),
             })
         }
         other => return Err(format!("неизвестный модуль: {other}")),

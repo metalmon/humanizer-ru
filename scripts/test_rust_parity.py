@@ -85,26 +85,35 @@ def _compute_markers(text: str) -> dict:
     `humanizer_metrics.analyze`. Позиции Python считает в кодовых точках
     (индексы строки), Rust — в байтах (см. markers.rs); сравнивать их сырыми
     нельзя, поэтому здесь позиции Python переводятся в байтовые смещения той
-    же UTF-8 строки перед сверкой с ответом humanizer-parity."""
+    же UTF-8 строки перед сверкой с ответом humanizer-parity.
+
+    Форма результата зеркалит `MarkerScan` из markers.rs ({"hits": [...],
+    "truncated": bool}): у Python `re` предела возвратов нет, он досчитывает
+    любой текст до конца, поэтому `truncated` здесь всегда False — и сверка
+    с Rust ловит как находку любое `true` в ответе humanizer-parity на
+    корпусе (там, где эталон гарантированно полный)."""
     masked = mask_foreign(text)
 
     def to_bytes(codepoint_pos: int) -> int:
         return len(masked[:codepoint_pos].encode("utf-8"))
 
-    def hits_to_json(hits):
-        return [
-            {
-                "category": h.category,
-                "name": h.marker,
-                "count": h.count,
-                "positions": [to_bytes(p) for p in h.positions],
-            }
-            for h in hits
-        ]
+    def scan_to_json(hits):
+        return {
+            "hits": [
+                {
+                    "category": h.category,
+                    "name": h.marker,
+                    "count": h.count,
+                    "positions": [to_bytes(p) for p in h.positions],
+                }
+                for h in hits
+            ],
+            "truncated": False,
+        }
 
     return {
-        "hard_bans": hits_to_json(scan_hard_bans(masked)),
-        "markers": hits_to_json(scan_markers(masked)),
+        "hard_bans": scan_to_json(scan_hard_bans(masked)),
+        "markers": scan_to_json(scan_markers(masked)),
     }
 
 
