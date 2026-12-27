@@ -95,7 +95,10 @@ struct CompiledMarker {
 static HARD_BAN_REGEXES: LazyLock<Vec<CompiledHardBan>> = LazyLock::new(|| {
     HARD_BANS
         .iter()
-        .map(|&(name, pattern)| CompiledHardBan { name, regex: compile(pattern) })
+        .map(|&(name, pattern)| CompiledHardBan {
+            name,
+            regex: compile(pattern),
+        })
         .collect()
 });
 
@@ -111,7 +114,11 @@ static MARKER_REGEXES: LazyLock<Vec<CompiledMarker>> = LazyLock::new(|| {
                 // даёт `fancy_regex::escape` плюс собранный вручную (?i).
                 MarkerKind::Literal => compile(&format!("(?i){}", fancy_regex::escape(pattern))),
             };
-            CompiledMarker { category, name, regex }
+            CompiledMarker {
+                category,
+                name,
+                regex,
+            }
         })
         .collect()
 });
@@ -127,7 +134,10 @@ fn find_all(regex: &Regex, text: &str) -> (Vec<Span>, bool) {
     let mut spans = Vec::new();
     for found in regex.find_iter(text) {
         match found {
-            Ok(m) => spans.push(Span { start: m.start(), end: m.end() }),
+            Ok(m) => spans.push(Span {
+                start: m.start(),
+                end: m.end(),
+            }),
             Err(_) => return (spans, true),
         }
     }

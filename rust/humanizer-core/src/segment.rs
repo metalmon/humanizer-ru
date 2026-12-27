@@ -65,7 +65,8 @@ const RZ_PUNCTS: &str =
 const RZ_HEAD_SOKRS_LIST: &str = "букв ст трад лат венг исп кат укр нем англ фр итал греч евр араб яп слав кит рус русск латв словацк хорв mr mrs ms dr vs св арх зав зам проф акад кн корр ред гр ср чл им тов нач пол chap п пп ч чч гл стр абз пт no просп пр ул ш г гор д к корп пер обл эт пом ауд оф ком комн каб домовлад лит т рп пос с х пл bd о оз р а обр ум ок откр пс ps upd см напр доп юр физ тел сб внутр дифф гос отм";
 const RZ_SOKRS_LIST: &str = "дес тыс млн млрд дол долл коп руб р проц га барр куб кв км см час мин сек в вв г гг с стр co corp inc изд ed др al сокр рис искл прим яз устар шутл";
 const RZ_HEAD_PAIR_SOKRS_LIST: &str = "т|е т|к т|н и|о к|н к|п п|н к|т л|д";
-const RZ_PAIR_SOKRS_LIST: &str = "т|п т|д у|е н|э p|m a|m с|г р|х с|ш з|д л|с ч|т ед|ч мн|ч повел|накл";
+const RZ_PAIR_SOKRS_LIST: &str =
+    "т|п т|д у|е н|э p|m a|m с|г р|х с|ш з|д л|с ч|т ед|ч мн|ч повел|накл";
 const RZ_INITIALS_LIST: &str = "дж ed вс";
 
 static RZ_HEAD_SOKRS: LazyLock<HashSet<&'static str>> =
@@ -90,7 +91,8 @@ static RZ_INITIALS: LazyLock<HashSet<&'static str>> =
 fn compile(pattern: &str) -> Regex {
     // Паттерны здесь статические и простые (без lookaround/backreference),
     // ошибка компиляции — баг в этом файле, не во входных данных хоста.
-    Regex::new(pattern).unwrap_or_else(|e| panic!("паттерн segment.rs не скомпилировался: {pattern:?}: {e}"))
+    Regex::new(pattern)
+        .unwrap_or_else(|e| panic!("паттерн segment.rs не скомпилировался: {pattern:?}: {e}"))
 }
 
 const RZ_TOK_PATTERN: &str = r"([\p{L}\p{Nl}\p{No}_]+|\p{Nd}+|[^\p{L}\p{N}_\s])";
@@ -100,8 +102,7 @@ static RZ_FIRST_TOKEN: LazyLock<Regex> =
 static RZ_LAST_TOKEN: LazyLock<Regex> =
     LazyLock::new(|| compile(&format!(r"{RZ_TOK_PATTERN}\s*$")));
 static RZ_TOKEN: LazyLock<Regex> = LazyLock::new(|| compile(RZ_TOK_PATTERN));
-static RZ_WORD: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"[\p{L}\p{Nl}\p{No}_]+|\p{Nd}+"));
+static RZ_WORD: LazyLock<Regex> = LazyLock::new(|| compile(r"[\p{L}\p{Nl}\p{No}_]+|\p{Nd}+"));
 static RZ_PAIR_SOKR: LazyLock<Regex> =
     LazyLock::new(|| compile(r"([\p{L}\p{N}_])\s*\.\s*([\p{L}\p{N}_])\s*$"));
 static RZ_SMILE_PREFIX: LazyLock<Regex> = LazyLock::new(|| compile(r"^\s*[=:;]-?[)(]{1,3}"));
@@ -199,11 +200,21 @@ struct Delim<'a> {
 }
 
 fn first_token(s: &str) -> Option<&str> {
-    RZ_FIRST_TOKEN.captures(s).ok().flatten()?.get(1).map(|m| m.as_str())
+    RZ_FIRST_TOKEN
+        .captures(s)
+        .ok()
+        .flatten()?
+        .get(1)
+        .map(|m| m.as_str())
 }
 
 fn last_token(s: &str) -> Option<&str> {
-    RZ_LAST_TOKEN.captures(s).ok().flatten()?.get(1).map(|m| m.as_str())
+    RZ_LAST_TOKEN
+        .captures(s)
+        .ok()
+        .flatten()?
+        .get(1)
+        .map(|m| m.as_str())
 }
 
 /// `closeBound` (docs/scan.js:175): кавычка/скобка закрывает предложение,
@@ -236,8 +247,9 @@ fn rule_delimiter_right(d: &Delim, _buffer: &str) -> Option<bool> {
     if str_contains_token(RZ_GENERIC_QUOTES, d.right_token) {
         return None;
     }
-    (str_contains_token(RZ_DELIMITERS, d.right_token) || RZ_SMILE_PREFIX.is_match(d.right).unwrap_or(false))
-        .then_some(true)
+    (str_contains_token(RZ_DELIMITERS, d.right_token)
+        || RZ_SMILE_PREFIX.is_match(d.right).unwrap_or(false))
+    .then_some(true)
 }
 
 /// `sokr_left`.
@@ -246,8 +258,16 @@ fn rule_sokr_left(d: &Delim, _buffer: &str) -> Option<bool> {
         return None;
     }
     if let Ok(Some(caps)) = RZ_PAIR_SOKR.captures(d.left) {
-        let g1 = caps.get(1).expect("группа 1 обязательна в RZ_PAIR_SOKR").as_str().to_lowercase();
-        let g2 = caps.get(2).expect("группа 2 обязательна в RZ_PAIR_SOKR").as_str().to_lowercase();
+        let g1 = caps
+            .get(1)
+            .expect("группа 1 обязательна в RZ_PAIR_SOKR")
+            .as_str()
+            .to_lowercase();
+        let g2 = caps
+            .get(2)
+            .expect("группа 2 обязательна в RZ_PAIR_SOKR")
+            .as_str()
+            .to_lowercase();
         let pair = format!("{g1}|{g2}");
         if RZ_HEAD_PAIR_SOKRS.contains(pair.as_str()) {
             return Some(true);
@@ -257,8 +277,9 @@ fn rule_sokr_left(d: &Delim, _buffer: &str) -> Option<bool> {
         }
     }
     let left = d.left_token?.to_lowercase();
-    (RZ_HEAD_SOKRS.contains(left.as_str()) || (RZ_SOKRS.contains(left.as_str()) && is_sokr(d.right_token)))
-        .then_some(true)
+    (RZ_HEAD_SOKRS.contains(left.as_str())
+        || (RZ_SOKRS.contains(left.as_str()) && is_sokr(d.right_token)))
+    .then_some(true)
 }
 
 /// `inside_pair_sokr`.
@@ -266,7 +287,11 @@ fn rule_inside_pair_sokr(d: &Delim, _buffer: &str) -> Option<bool> {
     if d.text != "." {
         return None;
     }
-    let pair = format!("{}|{}", d.left_token?.to_lowercase(), d.right_token?.to_lowercase());
+    let pair = format!(
+        "{}|{}",
+        d.left_token?.to_lowercase(),
+        d.right_token?.to_lowercase()
+    );
     RZ_PAIR_SOKRS.contains(pair.as_str()).then_some(true)
 }
 
@@ -278,8 +303,9 @@ fn rule_initials_left(d: &Delim, _buffer: &str) -> Option<bool> {
         return None;
     }
     let t = d.left_token?;
-    ((is_upper(Some(t)) && t.chars().count() == 1) || RZ_INITIALS.contains(t.to_lowercase().as_str()))
-        .then_some(true)
+    ((is_upper(Some(t)) && t.chars().count() == 1)
+        || RZ_INITIALS.contains(t.to_lowercase().as_str()))
+    .then_some(true)
 }
 
 /// `list_item`: «2.», «8.1.», «б)» — буфер целиком состоит из «буллет»-
@@ -333,7 +359,9 @@ fn rule_dash_right(d: &Delim, _buffer: &str) -> Option<bool> {
     if !str_contains_token(RZ_DASHES, d.right_token) {
         return None;
     }
-    let Ok(Some(m)) = RZ_WORD.find(d.right) else { return None };
+    let Ok(Some(m)) = RZ_WORD.find(d.right) else {
+        return None;
+    };
     is_lower_alpha(Some(m.as_str())).then_some(true)
 }
 
@@ -390,7 +418,9 @@ fn advance(
         *seg_start = prev_now;
         return;
     }
-    let d = pending.take().expect("have_buffer=true подразумевает уже найденный разделитель");
+    let d = pending
+        .take()
+        .expect("have_buffer=true подразумевает уже найденный разделитель");
     let buffer = char_slice(text, byte_of, *seg_start, d.start_char);
     if !should_glue(&d, buffer) {
         ranges.push((*seg_start, d.end_char));
@@ -422,7 +452,11 @@ pub fn sentences(text: &str) -> Vec<&str> {
     while i < n {
         let mut len = 0usize;
         if matches!(cps[i], '=' | ':' | ';') {
-            let j = if cps.get(i + 1) == Some(&'-') { i + 2 } else { i + 1 };
+            let j = if cps.get(i + 1) == Some(&'-') {
+                i + 2
+            } else {
+                i + 1
+            };
             let mut k = 0usize;
             while k < 3 && matches!(cps.get(j + k), Some(')') | Some('(')) {
                 k += 1;
@@ -439,7 +473,15 @@ pub fn sentences(text: &str) -> Vec<&str> {
             continue;
         }
 
-        advance(text, &byte_of, prev, &mut have_buffer, &mut seg_start, &mut pending, &mut ranges);
+        advance(
+            text,
+            &byte_of,
+            prev,
+            &mut have_buffer,
+            &mut seg_start,
+            &mut pending,
+            &mut ranges,
+        );
 
         let delim_start = i;
         let delim_end = i + len;
@@ -459,10 +501,21 @@ pub fn sentences(text: &str) -> Vec<&str> {
         prev = delim_end;
         i = delim_end;
     }
-    advance(text, &byte_of, prev, &mut have_buffer, &mut seg_start, &mut pending, &mut ranges);
+    advance(
+        text,
+        &byte_of,
+        prev,
+        &mut have_buffer,
+        &mut seg_start,
+        &mut pending,
+        &mut ranges,
+    );
     ranges.push((seg_start, n));
 
-    ranges.into_iter().map(|(a, b)| char_slice(text, &byte_of, a, b).trim()).collect()
+    ranges
+        .into_iter()
+        .map(|(a, b)| char_slice(text, &byte_of, a, b).trim())
+        .collect()
 }
 
 // --- count_words (docs/scan.js:262-302) -------------------------------------
@@ -498,7 +551,11 @@ fn atoms_of(s: &str) -> Vec<Atom<'_>> {
         } else {
             AtomKind::Other
         };
-        out.push(Atom { text: m.as_str(), kind, start: m.start() });
+        out.push(Atom {
+            text: m.as_str(),
+            kind,
+            start: m.start(),
+        });
     }
     out
 }
@@ -510,7 +567,12 @@ fn is_word_kind(kind: AtomKind) -> bool {
 /// Общая форма правил 2+1+1+2 (`tokenize.py`, docs/scan.js:270-276): если
 /// один из двух атомов на стыке — символ-разделитель (дефис/`_`/`.`,`/`//\`),
 /// смотрим на пару атомов ПО ТУ СТОРОНУ разделителя.
-fn rule2112(atoms: &[Atom], k: usize, is_delim: impl Fn(&str) -> bool, ok: impl Fn(&Atom, &Atom) -> bool) -> bool {
+fn rule2112(
+    atoms: &[Atom],
+    k: usize,
+    is_delim: impl Fn(&str) -> bool,
+    ok: impl Fn(&Atom, &Atom) -> bool,
+) -> bool {
     let l1 = &atoms[k - 1];
     let r1 = &atoms[k];
     let pair = if is_delim(l1.text) {

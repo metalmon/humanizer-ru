@@ -78,7 +78,11 @@ const STOPWORDS: &[&str] = &[
 ];
 
 fn find_words(s: &str) -> Vec<&str> {
-    WORD_RE.find_iter(s).filter_map(|m| m.ok()).map(|m| m.as_str()).collect()
+    WORD_RE
+        .find_iter(s)
+        .filter_map(|m| m.ok())
+        .map(|m| m.as_str())
+        .collect()
 }
 
 /// Непересекающиеся куски `text`, разрезанного по `\n\s*\n` (`re.split`).
@@ -135,7 +139,10 @@ pub fn count_title_case_headings(text: &str) -> usize {
         if words.len() < 3 {
             continue;
         }
-        let capitalized_common = words[1..].iter().filter(|w| is_common_noun_capitalized(w)).count();
+        let capitalized_common = words[1..]
+            .iter()
+            .filter(|w| is_common_noun_capitalized(w))
+            .count();
         if capitalized_common >= 2 {
             hits += 1;
         }
@@ -152,7 +159,9 @@ pub fn is_truncated(text: &str) -> bool {
         .map(str::trim_end)
         .filter(|ln| !ln.trim().is_empty())
         .collect();
-    let Some(&last) = lines.last() else { return false };
+    let Some(&last) = lines.last() else {
+        return false;
+    };
     if last.starts_with('#')
         || LIST_RE.is_match(last).unwrap_or(false)
         || last.starts_with('|')
@@ -165,7 +174,10 @@ pub fn is_truncated(text: &str) -> bool {
         return false; // подпись, дата, короткая пометка
     }
     const SENTENCE_END: &str = ".!?\u{2026}:\u{00BB})\"'*_";
-    !last.chars().next_back().is_some_and(|c| SENTENCE_END.contains(c))
+    !last
+        .chars()
+        .next_back()
+        .is_some_and(|c| SENTENCE_END.contains(c))
 }
 
 /// Структурные метрики документа (`structure.py:structure_stats`).
@@ -175,8 +187,11 @@ pub fn structure_stats(text: &str) -> StructureStats {
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .collect();
-    let sent_lens: Vec<usize> =
-        paras.iter().map(|p| sentences(p).len()).filter(|&n| n > 0).collect();
+    let sent_lens: Vec<usize> = paras
+        .iter()
+        .map(|p| sentences(p).len())
+        .filter(|&n| n > 0)
+        .collect();
     let n = sent_lens.len();
     let total: usize = sent_lens.iter().sum();
 
@@ -184,9 +199,19 @@ pub fn structure_stats(text: &str) -> StructureStats {
     let stdev = population_stdev(&sent_lens, mean);
     let cv = if mean != 0.0 { stdev / mean } else { 0.0 };
 
-    let lines: Vec<&str> = text.split('\n').filter(|ln| !ln.trim().is_empty()).collect();
-    let list_items = lines.iter().filter(|ln| LIST_RE.is_match(ln).unwrap_or(false)).count();
-    let share = if lines.is_empty() { 0.0 } else { list_items as f64 / lines.len() as f64 };
+    let lines: Vec<&str> = text
+        .split('\n')
+        .filter(|ln| !ln.trim().is_empty())
+        .collect();
+    let list_items = lines
+        .iter()
+        .filter(|ln| LIST_RE.is_match(ln).unwrap_or(false))
+        .count();
+    let share = if lines.is_empty() {
+        0.0
+    } else {
+        list_items as f64 / lines.len() as f64
+    };
 
     StructureStats {
         paragraphs: n,

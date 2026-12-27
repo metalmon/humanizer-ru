@@ -58,8 +58,7 @@ fn compile(pattern: &str) -> Regex {
 /// обрывки там законны, цепочка не считается.
 static DIALOG_RE: LazyLock<Regex> = LazyLock::new(|| compile(r#"^\s*[-–—«"']"#));
 /// Пункт списка или markdown-заголовок — тоже не в счёт.
-static SKIP_LINE_RE: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"^\s*(?:(?:[-*•]|\d+[.)])\s+|#)"));
+static SKIP_LINE_RE: LazyLock<Regex> = LazyLock::new(|| compile(r"^\s*(?:(?:[-*•]|\d+[.)])\s+|#)"));
 
 /// `(число цепочек, длина самой длинной)`. Цепочка не переходит через строку.
 pub fn staccato_runs(text: &str) -> (usize, usize) {
@@ -77,7 +76,10 @@ pub fn staccato_runs(text: &str) -> (usize, usize) {
                 continue;
             }
             let last_forbidden = st.chars().next_back().is_some_and(|c| "?!:;".contains(c));
-            if n <= STACCATO_MAX_WORDS && !DIALOG_RE.is_match(st).unwrap_or(false) && !last_forbidden {
+            if n <= STACCATO_MAX_WORDS
+                && !DIALOG_RE.is_match(st).unwrap_or(false)
+                && !last_forbidden
+            {
                 cur += 1;
             } else {
                 if cur >= STACCATO_MIN_RUN {
@@ -131,7 +133,11 @@ pub fn rhythm(text: &str) -> RhythmStats {
     let total_words: usize = lengths.iter().sum();
 
     let (runs, longest) = staccato_runs(text);
-    let mean = if n > 0 { total_words as f64 / n as f64 } else { 0.0 };
+    let mean = if n > 0 {
+        total_words as f64 / n as f64
+    } else {
+        0.0
+    };
     let stdev = population_stdev(&lengths, mean);
     let cv = if mean != 0.0 { stdev / mean } else { 0.0 };
 
@@ -144,12 +150,18 @@ pub fn rhythm(text: &str) -> RhythmStats {
         min_len: lengths.iter().copied().min().unwrap_or(0),
         max_len: lengths.iter().copied().max().unwrap_or(0),
         short_share: if n > 0 {
-            pyround(lengths.iter().filter(|&&x| x < 5).count() as f64 / n as f64, 3)
+            pyround(
+                lengths.iter().filter(|&&x| x < 5).count() as f64 / n as f64,
+                3,
+            )
         } else {
             0.0
         },
         long_share: if n > 0 {
-            pyround(lengths.iter().filter(|&&x| x > 25).count() as f64 / n as f64, 3)
+            pyround(
+                lengths.iter().filter(|&&x| x > 25).count() as f64 / n as f64,
+                3,
+            )
         } else {
             0.0
         },

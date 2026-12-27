@@ -41,7 +41,10 @@ fn crlf_text_still_matches_newline_anchored_markers() {
     let text = "Первая строка\r\n**Жирный подзаголовок**\r\nДальше текст";
     let scan = scan_markers(&mask_foreign(text));
     assert!(!scan.truncated);
-    assert!(scan.hits.iter().any(|h| h.name.contains("жирный подзаголовок")));
+    assert!(scan
+        .hits
+        .iter()
+        .any(|h| h.name.contains("жирный подзаголовок")));
     let span = &scan.hits[0].spans[0];
     assert_eq!(&text[span.start..span.end], "\r\n**Жирный подзаголовок**");
 }
@@ -65,7 +68,10 @@ fn pathological_input_finishes_in_time() {
 
     let total_hits: usize = scan.hits.iter().map(|h| h.count).sum();
     assert_eq!(total_hits, 0, "Python на этом входе находит 0 попаданий");
-    assert!(!scan.truncated, "лимит возвратов не должен исчерпываться на этом входе");
+    assert!(
+        !scan.truncated,
+        "лимит возвратов не должен исчерпываться на этом входе"
+    );
 }
 
 // Review Focus 2 (продолжение): предел возвратов обязан держать не только
@@ -78,7 +84,10 @@ fn pathological_input_finishes_in_time() {
 fn realistic_long_document_is_not_truncated() {
     let text = "Стоит отметить, что данный подход является ключевым. ".repeat(2_000);
     let scan = scan_hard_bans(&text);
-    assert!(!scan.truncated, "честная длинная проза не должна упираться в лимит возвратов");
+    assert!(
+        !scan.truncated,
+        "честная длинная проза не должна упираться в лимит возвратов"
+    );
     let total_hits: usize = scan.hits.iter().map(|h| h.count).sum();
     assert_eq!(total_hits, 3 * 2_000);
 }

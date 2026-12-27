@@ -55,8 +55,10 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
         // текст на подстроки, и подстроки сравнимы как строки напрямую.
         "segment" => {
             let sentences = humanizer_core::segment::sentences(&text);
-            let word_counts: Vec<usize> =
-                sentences.iter().map(|s| humanizer_core::segment::count_words(s)).collect();
+            let word_counts: Vec<usize> = sentences
+                .iter()
+                .map(|s| humanizer_core::segment::count_words(s))
+                .collect();
             serde_json::json!({
                 "file": path,
                 "sentences": sentences,
