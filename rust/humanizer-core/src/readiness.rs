@@ -186,38 +186,19 @@ fn after_operator(masked: &str, start: usize) -> bool {
     true
 }
 
-/// Байтовые смещения начала каждого символа `s` плюс завершающий сентинел
-/// `s.len()` — длина n+1, n — число символов (тот же приём, что `byte_of` в
-/// `segment.rs`, но используется в обратную сторону: там код идёт от
-/// кодоточечного индекса к байтам, здесь — от байта (офсет fancy-regex) к
-/// кодоточечному индексу через двоичный поиск, и дальше к байту ДРУГОЙ
-/// строки с тем же числом символов).
-fn char_byte_offsets(s: &str) -> Vec<usize> {
-    let mut offsets: Vec<usize> = s.char_indices().map(|(i, _)| i).collect();
-    offsets.push(s.len());
-    offsets
-}
-
 /// Находит все места текста, не готовые к отправке (`editorial.py:readiness`).
 /// Порядок выдачи — по возрастанию байтовой позиции в `text` (в Python — по
 /// возрастанию кодоточечной позиции; переводом кодоточка -> байт монотонен,
 /// так что порядок совпадает). См. doc-комментарий модуля про `truncated`.
 pub fn readiness(text: &str) -> ReadinessScan {
     let masked = mask_foreign(text);
-    let masked_offsets = char_byte_offsets(&masked);
-    let text_offsets = char_byte_offsets(text);
-    // Совпадение regex всегда приходится на границу символа masked (сам
-    // regex работает посимвольно над валидным UTF-8), поэтому двоичный
-    // поиск точного байтового офсета в отсортированной таблице обязан
-    // найтись — это не внешний вход, а внутренняя гарантия fancy-regex.
-    // Возвращает (байтовый офсет в text, кодоточечный индекс) — второе
-    // нужно только для ReadinessHit::char_start.
-    let to_text = |masked_byte: usize| -> (usize, usize) {
-        let idx = masked_offsets
-            .binary_search(&masked_byte)
-            .expect("офсет совпадения всегда на границе символа masked");
-        (text_offsets[idx], idx)
-    };
+    // Перевод «байт в masked -> байт в text» живёт в markdown.rs
+    // ([`MaskedOffsets`]): тот же механизм переводит спаны банов и маркеров
+    // в lib.rs (ревью задачи 9, Critical), и двух реализаций у него быть не
+    // должно. Возвращает (байтовый офсет в text, кодоточечный индекс) —
+    // второе нужно только для ReadinessHit::char_start.
+    let offsets = crate::markdown::MaskedOffsets::new(text, &masked);
+    let to_text = |masked_byte: usize| -> (usize, usize) { offsets.to_text(masked_byte) };
 
     let mut truncated = false;
 

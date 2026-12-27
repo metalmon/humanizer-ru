@@ -358,6 +358,67 @@ pub fn mask_foreign(text: &str) -> String {
     mask_short_quotes(&out.join("\n"))
 }
 
+/// Перевод байтового смещения в `mask_foreign(text)` в байтовое смещение
+/// ТОГО ЖЕ символа в исходном `text`.
+///
+/// Зачем это нужно вообще. `mask_foreign` сохраняет число СИМВОЛОВ, но не
+/// число байтов: [`GAP`] занимает в UTF-8 два байта, а заглушаемый им символ
+/// мог занимать один. В Python это незаметно — обе строки индексируются
+/// кодовыми точками, и позиция в `masked` равна позиции в `text`. В Rust
+/// `fancy_regex` отдаёт БАЙТОВЫЕ офсеты своей строки (`masked`), и отдать их
+/// хосту как смещения `text` значит подсветить не тот фрагмент (или упасть на
+/// середине символа).
+///
+/// Общий помощник, а не копия в каждом модуле: механизм построен задачей 7
+/// для `readiness.rs`, и ревью задачи 9 потребовало им же переводить спаны
+/// банов и маркеров, а не заводить третью реализацию. Живёт здесь, потому что
+/// инвариант «число символов сохраняется» — свойство `mask_foreign`, то есть
+/// этого модуля.
+pub struct MaskedOffsets {
+    masked: Vec<usize>,
+    text: Vec<usize>,
+}
+
+/// Байтовые смещения начала каждого символа `s` плюс завершающий сентинел
+/// `s.len()`: длина n+1, где n — число символов. Сентинел нужен, чтобы конец
+/// совпадения, пришедшийся на конец строки, тоже переводился.
+fn char_byte_offsets(s: &str) -> Vec<usize> {
+    let mut offsets: Vec<usize> = s.char_indices().map(|(i, _)| i).collect();
+    offsets.push(s.len());
+    offsets
+}
+
+impl MaskedOffsets {
+    /// `masked` обязан быть результатом [`mask_foreign`] от `text` — на этом
+    /// держится равенство числа символов.
+    pub fn new(text: &str, masked: &str) -> MaskedOffsets {
+        debug_assert_eq!(
+            text.chars().count(),
+            masked.chars().count(),
+            "mask_foreign обязана сохранять число символов"
+        );
+        MaskedOffsets {
+            masked: char_byte_offsets(masked),
+            text: char_byte_offsets(text),
+        }
+    }
+
+    /// (байтовое смещение в `text`, кодоточечный индекс) по байтовому
+    /// смещению в `masked`.
+    ///
+    /// Совпадение regex всегда приходится на границу символа `masked` (сам
+    /// regex работает посимвольно над валидным UTF-8), поэтому двоичный
+    /// поиск точного офсета в отсортированной таблице обязан найтись — это
+    /// не внешний вход, а внутренняя гарантия `fancy-regex`.
+    pub fn to_text(&self, masked_byte: usize) -> (usize, usize) {
+        let idx = self
+            .masked
+            .binary_search(&masked_byte)
+            .expect("офсет совпадения всегда на границе символа masked");
+        (self.text[idx], idx)
+    }
+}
+
 /// prose: код и цитаты вырезаны, инлайн-код удалён, ёлочки на месте.
 pub fn strip_foreign(text: &str) -> String {
     let (lines, in_code, quoted) = classify(text);

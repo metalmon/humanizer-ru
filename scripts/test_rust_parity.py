@@ -289,18 +289,24 @@ def _compute_scan(text: str, genre: str) -> dict:
     `unmeasured` у Python пуст всегда: морфология есть, а предела возвратов у
     `re` не существует. Поэтому любой непустой `unmeasured` у Rust на корпусе
     — настоящая находка (молчаливое усечение), а не ожидаемое расхождение.
-    Позиции, как и в `_compute_markers`/`_compute_readiness`, переводятся из
-    кодовых точек в байты.
+
+    Позиции переводятся из кодовых точек в байты `text` — ИСХОДНОГО текста, а
+    не `mask_foreign(text)`, по которому попадания искались (ревью задачи 9,
+    Critical: раньше здесь стоял `masked`, и эталон был подогнан под неверную
+    систему координат Rust, из-за чего зелёный прогон про спаны не доказывал
+    ничего). Это отличается от `_compute_markers`, где `masked` на месте
+    ЗАКОННО: там заглушенный текст подаётся на вход намеренно и его координаты
+    и есть результат модуля. Здесь же результат — отчёт для хоста, который
+    адресует текст хоста.
     """
     rep = scan_report(text, genre)
-    masked = mask_foreign(text)
 
-    def to_bytes(source: str, codepoint_pos: int) -> int:
-        return len(source[:codepoint_pos].encode("utf-8"))
+    def to_bytes(codepoint_pos: int) -> int:
+        return len(text[:codepoint_pos].encode("utf-8"))
 
     def hits(items: list) -> list[dict]:
         return [{"category": h.category, "name": h.marker, "count": h.count,
-                 "positions": [to_bytes(masked, p) for p in h.positions]} for h in items]
+                 "positions": [to_bytes(p) for p in h.positions]} for h in items]
 
     nv_penalty = sum(-pts for reason, pts in rep.score.penalties
                      if reason.startswith(NV_REASON_PREFIX))
@@ -320,8 +326,8 @@ def _compute_scan(text: str, genre: str) -> dict:
         "hard_bans": hits(rep.hard_bans),
         "markers": hits(rep.markers),
         "muted_by_genre": {"hard_bans": rep.muted_bans, "markers": rep.muted_markers},
-        "readiness": [{"kind": h["kind"], "start": to_bytes(text, h["start"]),
-                       "end": to_bytes(text, h["end"]), "text": h["text"]} for h in rep.readiness],
+        "readiness": [{"kind": h["kind"], "start": to_bytes(h["start"]),
+                       "end": to_bytes(h["end"]), "text": h["text"]} for h in rep.readiness],
         "cyrillic": cyrillic_share(text),
         "warning": rep.as_dict().get("warning"),
         "unmeasured": [],
@@ -459,13 +465,16 @@ MODULES: dict[str, ModuleSpec] = {
     # совпадает (240 токенов с обеих сторон) — расходится именно ранжирование,
     # тот же класс расхождения, что уже объявлен в rust/PARITY.md.
     # Важно: на САМ БАЛЛ это не влияет — штраф упирается в NV_PENALTY_MAX с
-    # обеих сторон, поэтому `nv_penalty` и `score` остаются в допуске 1.
+    # обеих сторон, поэтому `score` и `nv_penalty` на синтетике сошлись ТОЧНО,
+    # и допуск у них нулевой (ревью задачи 9, Important: базовая линия — это
+    # измеренный максимум, а не круглое число с запасом; с допуском 1 гейт
+    # пропустил бы регрессию в балл, которую пропускать незачем).
     **{
         f"scan-synth-{genre}": ModuleSpec(
             cases=_synthetic_cases,
             compute=(lambda text, g=genre: _compute_scan(text, g)),
             rust_module=f"scan:{genre}",
-            tolerant={"score": 1, "nv_penalty": 1, "noun_verb_ratio": 138.0},
+            tolerant={"score": 0, "nv_penalty": 0, "noun_verb_ratio": 138.0},
         )
         for genre in GENRES
     },
@@ -783,8 +792,15 @@ def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) 
     if report_path.exists():
         existing = report_path.read_text(encoding="utf-8")
         marker = lines[0]
-        if marker in existing:
-            head = existing[: existing.index(marker)]
+        if marker not in existing:
+            # Молчаливая подстановка пустого head стёрла бы раздел задачи 9
+            # вместе с объявленными базовыми линиями гейта — тот самый класс
+            # тихой потери, который этот проект ловит везде. Лучше упасть.
+            raise SystemExit(
+                f"[rust-parity] ✗ в {report_path} не найден заголовок {marker!r}: "
+                "перегенерация стёрла бы разделы, которые ведутся руками"
+            )
+        head = existing[: existing.index(marker)]
     report_path.write_text(head + "\n".join(lines), encoding="utf-8")
 
 

@@ -2,6 +2,10 @@
 //!
 //! Ожидаемые значения не придуманы: каждое снято прогоном Python-эталона
 //! (`humanizer_metrics.scan_report`) на том же входе — см. task-9-report.md.
+//!
+//! Весь файл закрыт фичей `ru`: без неё `Scanner` не существует вовсе (см.
+//! doc-комментарий крейта), и тесты публичного API проверять нечего.
+#![cfg(feature = "ru")]
 
 use humanizer_core::{Band, Genre, Scanner};
 
@@ -115,12 +119,68 @@ fn unknown_genre_is_rejected() {
     }
 }
 
+// Ревью задачи 9, Critical: спаны отдаются в координатах ТЕКСТА ХОСТА, а не
+// заглушенной проекции `mask_foreign`, по которой попадания ищутся. Перед
+// маркером стоит инлайн-код: `print()` заглушается двухбайтовым GAP, и
+// заглушенный текст становится длиннее исходного в байтах при том же числе
+// символов — спан из координат `masked` указал бы мимо.
+#[test]
+fn spans_address_the_host_text_not_the_masked_projection() {
+    let text = "Код: `print()` и далее стоит отметить, что всё.";
+    let r = Scanner::ru().scan(text, Genre::Marketing);
+    let hit = r
+        .hard_bans
+        .iter()
+        .find(|h| h.name == "Стоит отметить, что")
+        .expect("хард-бан «Стоит отметить, что» обязан найтись");
+    let span = hit.spans[0];
+    // Срез САМОГО text спаном обязан быть найденной фразой. Пройти по
+    // посторонней причине такое утверждение не может: в координатах `masked`
+    // здесь был бы байт 41, а не 32.
+    assert_eq!(&text[span.start..span.end], "стоит отметить");
+    // И ни один спан отчёта не должен ни выходить за текст, ни резать символ.
+    for h in r.hard_bans.iter().chain(r.markers.iter()) {
+        for s in &h.spans {
+            assert!(
+                s.end <= text.len()
+                    && text.is_char_boundary(s.start)
+                    && text.is_char_boundary(s.end),
+                "{}: спан {s:?} вне границ символов text",
+                h.name
+            );
+            assert!(!text[s.start..s.end].is_empty(), "{}: пустой спан", h.name);
+        }
+    }
+}
+
 // Усечение списка попаданий обязано дойти и до warning, и до unmeasured —
 // анти-цель №1 крейта. На нормальном тексте флаг снят.
+//
+// Под фичей: без `morphology` штраф за номинальность не измеряется, и
+// `unmeasured` законно содержит "nominality" — обратный контракт проверяет
+// `without_morphology_nominality_is_declared_unmeasured` ниже.
+#[cfg(feature = "morphology")]
 #[test]
 fn healthy_text_declares_nothing_unmeasured() {
     let r = Scanner::ru().scan("Данный подход является решением.", Genre::Marketing);
     assert!(r.unmeasured.is_empty(), "{:?}", r.unmeasured);
+}
+
+// Зеркало предыдущего теста для сборки `--no-default-features --features ru`:
+// граница измерения объявлена, а не замолчана.
+#[cfg(not(feature = "morphology"))]
+#[test]
+fn without_morphology_nominality_is_declared_unmeasured() {
+    let r = Scanner::ru().scan("Данный подход является решением.", Genre::Marketing);
+    assert!(r.morph.is_none());
+    assert_eq!(r.unmeasured, vec!["nominality".to_string()]);
+    assert!(
+        !r.penalties
+            .iter()
+            .any(|(reason, _)| reason.starts_with("номинальность")),
+        "{:?}",
+        r.penalties
+    );
 }
 
 #[test]

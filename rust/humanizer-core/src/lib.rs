@@ -138,9 +138,17 @@ mod scanner {
     }
 
     /// Отчёт сканера — `humanizer_metrics.ScanReport` (поля `as_dict()`).
-    /// Спаны внутри `hard_bans`/`markers`/`readiness` — байтовые смещения
+    ///
+    /// Спаны внутри `hard_bans`, `markers` и `readiness` — байтовые смещения
     /// ТОГО ЖЕ текста, что был передан в [`Scanner::scan`] (не
-    /// нормализованного: `\r` сохраняется). Перевод в кодовые точки и UTF-16 —
+    /// нормализованного: `\r` сохраняется), а НЕ его заглушенной проекции
+    /// `mask_foreign`, по которой эти попадания на самом деле искались:
+    /// `Scanner::scan` переводит их обратно через
+    /// [`crate::markdown::MaskedOffsets`]. Проверяется тестом
+    /// `spans_address_the_host_text_not_the_masked_projection`, который режет
+    /// `text` найденным спаном и сравнивает срез с самой фразой.
+    ///
+    /// Перевод в кодовые точки и UTF-16 —
     /// [`crate::markers::Span::to_chars`] и [`crate::markers::Span::to_utf16`].
     #[derive(Debug, Clone)]
     pub struct Report {
@@ -179,20 +187,36 @@ mod scanner {
         pub unmeasured: Vec<String>,
     }
 
-    /// Сканер: держит прогретые ленивые статики (скомпилированные регексы
-    /// банов, маркеров и готовности письма, разобранный словарь морфологии).
-    /// Создаётся один раз на процесс — `Scanner::ru()` платит их цену, чтобы
-    /// первый `scan` не платил.
+    /// Переводит спаны всех попаданий из координат заглушенного текста в
+    /// координаты исходного. Вынесено отдельной функцией, а не циклом на
+    /// месте: его нужно применить и к банам, и к маркерам, и забыть один из
+    /// двух — ровно та ошибка, которую чинит ревью задачи 9.
+    fn remap_spans(hits: &mut [MarkerHit], offsets: &crate::markdown::MaskedOffsets) {
+        for hit in hits {
+            for span in &mut hit.spans {
+                span.start = offsets.to_text(span.start).0;
+                span.end = offsets.to_text(span.end).0;
+            }
+        }
+    }
+
+    /// Сканер русского текста. Собственного состояния не держит: регексы и
+    /// словарь морфологии живут в `LazyLock`-статиках своих модулей
+    /// (markers.rs, readiness.rs, morphology.rs), по одному экземпляру на
+    /// процесс. Смысл самого объекта — в том, что [`Scanner::ru`] эти статики
+    /// ПРОГРЕВАЕТ: цена компиляции регексов и разбора словаря ложится на
+    /// создание сканера, а не на первый `scan`. Поэтому структура пустая, и
+    /// держать её в одном экземпляре не обязательно — повторный `ru()`
+    /// ничего не пересоздаёт.
     #[derive(Debug, Clone, Copy)]
     pub struct Scanner {
         _private: (),
     }
 
     impl Scanner {
-        /// Сканер русского текста.
+        /// Сканер русского текста: прогревает статики (см. [`Scanner`]).
         pub fn ru() -> Scanner {
-            // Прогрев: сами статики — `LazyLock` в markers.rs/readiness.rs/
-            // morphology.rs, и дешевле всего их инициализирует пустой вход.
+            // Дешевле всего их инициализирует пустой вход.
             let _ = crate::markers::scan_hard_bans("");
             let _ = crate::markers::scan_markers("");
             let _ = readiness("");
@@ -213,8 +237,17 @@ mod scanner {
             // Тире внутри короткой цитаты не типографика автора: считается по
             // заглушенному тексту, ритм — по прозе (`analyze()` в Python).
             stats.em_dash = masked.matches('—').count();
-            let hard_ban_scan = crate::markers::scan_hard_bans(&masked);
-            let marker_scan = crate::markers::scan_markers(&masked);
+            let mut hard_ban_scan = crate::markers::scan_hard_bans(&masked);
+            let mut marker_scan = crate::markers::scan_markers(&masked);
+            // `scan_hard_bans`/`scan_markers` ищут по ЗАГЛУШЕННОМУ тексту и
+            // отдают байтовые офсеты его, а не `text`: `mask_foreign`
+            // сохраняет число символов, но не байтов (GAP — два байта в
+            // UTF-8). Отдать их хосту как есть значит подсветить не тот
+            // фрагмент (ревью задачи 9, Critical). Переводим тем же
+            // механизмом, которым это делает `readiness.rs`.
+            let offsets = crate::markdown::MaskedOffsets::new(text, &masked);
+            remap_spans(&mut hard_ban_scan.hits, &offsets);
+            remap_spans(&mut marker_scan.hits, &offsets);
             let analysis = Analysis {
                 hard_bans: hard_ban_scan.hits,
                 markers: marker_scan.hits,
