@@ -47,9 +47,12 @@ RUST_DIR = ROOT / "rust"
 sys.path.insert(0, str(ROOT / "skills" / "humanizer-ru" / "scripts"))
 
 from humanizer_metrics import mask_foreign, strip_foreign  # noqa: E402
-from humanizer_metrics.burstiness import _word_count  # noqa: E402
+from humanizer_metrics.burstiness import _word_count, rhythm  # noqa: E402
 from humanizer_metrics.markers import scan_hard_bans, scan_markers  # noqa: E402
+from humanizer_metrics.structure import structure_stats  # noqa: E402
 from razdel import sentenize  # noqa: E402
+
+FLOAT_TOLERANCE = 1e-9  # шаг 5 task-5-brief.md: плавающая точка — не строковое равенство.
 
 CORPUS_DIRS = ("raw", "human", "humanized", "literary", "modern")
 
@@ -119,6 +122,17 @@ def _compute_markers(text: str) -> dict:
     }
 
 
+def _compute_rhythm(text: str) -> dict:
+    """Ритм предложений — `rhythm()` на ПРОЗЕ (`strip_foreign`), тот же вход,
+    что получает `rhythm()` внутри `humanizer_metrics.analyze`."""
+    return rhythm(strip_foreign(text)).as_dict()
+
+
+def _compute_structure(text: str) -> dict:
+    """Структура документа — `structure_stats()` на той же прозе, что и ритм."""
+    return structure_stats(strip_foreign(text)).as_dict()
+
+
 def _compute_segment(text: str) -> dict:
     """Границы предложений и счёт слов — `razdel.sentenize` + `_word_count`
     из `humanizer_metrics.burstiness` (то же, что использует `rhythm()`).
@@ -129,6 +143,18 @@ def _compute_segment(text: str) -> dict:
     как строки один в один, без пересчёта смещений."""
     sents = [s.text for s in sentenize(text)]
     return {"sentences": sents, "word_counts": [_word_count(s) for s in sents]}
+
+
+def _values_equal(py_value, rust_value) -> bool:
+    """Сверка одного поля: плавающая точка — с допуском FLOAT_TOLERANCE (шаг 5
+    task-5-brief.md), остальное — строгим равенством, как раньше. `bool` в
+    Python — подкласс `int`, но `isinstance(True, float)` всё равно False,
+    так что bool-поля (`truncated_ending`) сюда не попадают по ошибке."""
+    if isinstance(py_value, float) or isinstance(rust_value, float):
+        if not isinstance(py_value, (int, float)) or not isinstance(rust_value, (int, float)):
+            return False
+        return abs(float(py_value) - float(rust_value)) <= FLOAT_TOLERANCE
+    return py_value == rust_value
 
 
 @dataclass
@@ -149,6 +175,13 @@ MODULES: dict[str, ModuleSpec] = {
                                   rust_module="markdown"),
     "markers": ModuleSpec(cases=_corpus_cases, compute=_compute_markers),
     "segment": ModuleSpec(cases=_corpus_cases, compute=_compute_segment),
+    "rhythm": ModuleSpec(cases=_corpus_cases, compute=_compute_rhythm),
+    # title_case_headings требует морфологии (_is_common_noun_capitalized,
+    # pymorphy3) — в Rust до задачи 8 эта ветка без морфологии и всегда даёт
+    # 0 (см. rust/humanizer-core/src/structure.rs). Явное исключение, не
+    # молчаливое отсутствие поля: задача 8 вернёт его в сравнение.
+    "structure": ModuleSpec(cases=_corpus_cases, compute=_compute_structure,
+                             exclude=("title_case_headings",)),
 }
 
 
@@ -205,7 +238,11 @@ def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tup
         if rust is None:
             failures.append(f"{label} [{name}]: нет ответа от humanizer-parity")
             continue
-        diffs = {k: (v, rust.get(k)) for k, v in py.items() if k not in spec.exclude and v != rust.get(k)}
+        diffs = {
+            k: (v, rust.get(k))
+            for k, v in py.items()
+            if k not in spec.exclude and not _values_equal(v, rust.get(k))
+        }
         if diffs:
             for fld, (pv, rv) in diffs.items():
                 failures.append(f"{label} [{name}.{fld}]: py != rust\n      py   {pv!r}\n      rust {rv!r}")
@@ -217,7 +254,10 @@ def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tup
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--module", choices=sorted(MODULES), help="сверить один модуль")
+    # action="append": флаг можно повторить (--module rhythm --module structure),
+    # чтобы сверить несколько модулей за один прогон, не пересобирая бинарь заново.
+    group.add_argument("--module", choices=sorted(MODULES), action="append",
+                        help="сверить модуль (можно повторять)")
     group.add_argument("--all", action="store_true", help="сверить все зарегистрированные модули")
     args = parser.parse_args()
 
@@ -226,7 +266,7 @@ def main() -> int:
         print("[rust-parity] ! cargo не найден, паритет не проверен")
         return 0
 
-    names = sorted(MODULES) if args.all else [args.module]
+    names = sorted(MODULES) if args.all else sorted(dict.fromkeys(args.module))
     binary = build_binary(cargo)
     tmp_root = ROOT / "eval" / "out" / "rust_parity"
 

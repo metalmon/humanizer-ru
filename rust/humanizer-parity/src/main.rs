@@ -63,6 +63,46 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "word_counts": word_counts,
             })
         }
+        // Python: `prose = strip_foreign(text); rhythm(prose)` в `analyze()`
+        // (humanizer_metrics/__init__.py) — решение о том, что ритм считается
+        // по прозе, а не по тексту хоста как есть, принято там, не здесь.
+        "rhythm" => {
+            let prose = humanizer_core::markdown::strip_foreign(&text);
+            let s = humanizer_core::burstiness::rhythm(&prose);
+            serde_json::json!({
+                "file": path,
+                "sentences": s.sentences,
+                "words": s.words,
+                "mean_len": s.mean_len,
+                "stdev_len": s.stdev_len,
+                "cv_len": s.cv_len,
+                "min_len": s.min_len,
+                "max_len": s.max_len,
+                "short_share": s.short_share,
+                "long_share": s.long_share,
+                "em_dash": s.em_dash,
+                "ellipsis": s.ellipsis,
+                "parentheses": s.parentheses,
+                "questions": s.questions,
+                "staccato_runs": s.staccato_runs,
+                "staccato_max": s.staccato_max,
+            })
+        }
+        // Как и "rhythm" — структура тоже считается по прозе (`analyze()`).
+        "structure" => {
+            let prose = humanizer_core::markdown::strip_foreign(&text);
+            let s = humanizer_core::structure::structure_stats(&prose);
+            serde_json::json!({
+                "file": path,
+                "paragraphs": s.paragraphs,
+                "para_mean_sent": s.para_mean_sent,
+                "para_cv": s.para_cv,
+                "list_items": s.list_items,
+                "listicle_share": s.listicle_share,
+                "title_case_headings": s.title_case_headings,
+                "truncated_ending": s.truncated_ending,
+            })
+        }
         other => return Err(format!("неизвестный модуль: {other}")),
     };
     Ok(value)

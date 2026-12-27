@@ -5,9 +5,13 @@
 //! Python-эталона `skills/humanizer-ru/scripts/humanizer_metrics/` один за
 //! другим, каждый сверяется с Python на `eval/corpus` отдельным харнессом.
 
+#[cfg(feature = "ru")]
+pub mod burstiness;
 pub mod lang;
 pub mod markdown;
 #[cfg(feature = "ru")]
 pub mod markers;
 #[cfg(feature = "ru")]
 pub mod segment;
+#[cfg(feature = "ru")]
+pub mod structure;
