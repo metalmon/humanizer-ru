@@ -136,7 +136,7 @@ git commit -m "feat(rust): воркспейс, харнесс паритета �
 **Interfaces:**
 - Consumes: ничего из задачи 1, кроме воркспейса.
 - Produces: модуль `lang::ru::rules` с `pub const` массивами. Имена и типы, на которые опираются задачи 3, 5, 6, 7, 9:
-  `HARD_BANS: &[(&str, &str)]` (имя, паттерн), `MARKERS: &[(&str, &str, MarkerKind)]` (категория, имя, паттерн — `MarkerKind::Literal` для экранированных фраз, `MarkerKind::Regex` для остальных), `FREQ_BANS: &[(&str, usize)]`, `GENRE_MUTED_BANS: &[(&str, &[&str])]`, `GENRE_MUTED_CATEGORIES: &[(&str, &[&str])]`, `GENRES: &[&str]`, `FUNCTION_WORDS: &[&str]`, `READINESS: &[(&str, &str)]`, `READINESS_LABELS: &[(&str, &str)]`, `READINESS_ACTIONS: &[(&str, &str)]`, плюс модули констант `score`, `burstiness`, `structure`, `lexical`, `repeats`, `markdown`.
+  `HARD_BANS: &[(&str, &str)]` (имя, паттерн), `MARKERS: &[(&str, &str, &str, MarkerKind)]` (категория, имя, паттерн, вид — `MarkerKind::Literal` для фраз, которые Python прогоняет через `re.escape`, `MarkerKind::Regex` для остальных). Три отдельные строки обязательны: у элементов-кортежей `SCANNER` имя и паттерн не совпадают (`markers.py:564-569`), `FREQ_BANS: &[(&str, usize)]`, `GENRE_MUTED_BANS: &[(&str, &[&str])]`, `GENRE_MUTED_CATEGORIES: &[(&str, &[&str])]`, `GENRES: &[&str]`, `FUNCTION_WORDS: &[&str]`, `READINESS: &[(&str, &str)]`, `READINESS_LABELS: &[(&str, &str)]`, `READINESS_ACTIONS: &[(&str, &str)]`, плюс модули констант `score`, `burstiness`, `structure`, `lexical`, `repeats`, `markdown`.
 
 - [ ] **Шаг 1: Написать падающий тест**
 
