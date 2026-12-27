@@ -1,6 +1,9 @@
 //! Паритетные тесты ритма предложений и структуры документа.
 //! Источник правды — `skills/humanizer-ru/scripts/humanizer_metrics/burstiness.py`
 //! и `structure.py`.
+//!
+//! Весь файл закрыт фичей `ru`: без неё `burstiness`/`structure` не существуют.
+#![cfg(feature = "ru")]
 
 use humanizer_core::burstiness::rhythm;
 use humanizer_core::structure::{is_truncated, structure_stats};

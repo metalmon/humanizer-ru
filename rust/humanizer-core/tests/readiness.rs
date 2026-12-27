@@ -1,5 +1,8 @@
 //! Паритетные тесты готовности текста к отправке.
 //! Источник правды — `skills/humanizer-ru/scripts/humanizer_metrics/editorial.py:readiness()`.
+//!
+//! Весь файл закрыт фичей `ru`: без неё `readiness` не существует.
+#![cfg(feature = "ru")]
 
 use humanizer_core::readiness::{lines, readiness};
 

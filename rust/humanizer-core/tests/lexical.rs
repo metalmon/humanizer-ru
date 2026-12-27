@@ -1,6 +1,9 @@
 //! Паритетные тесты лексического разнообразия и повтора фраз между абзацами.
 //! Источник правды — `skills/humanizer-ru/scripts/humanizer_metrics/lexical.py`
 //! и `repeats.py`.
+//!
+//! Весь файл закрыт фичей `ru`: без неё `lexical`/`repeats` не существуют.
+#![cfg(feature = "ru")]
 
 use humanizer_core::lexical::{lexical_stats, lexical_tokens};
 use humanizer_core::repeats::repeat_stats;

@@ -1,6 +1,9 @@
 //! Паритетные тесты сегментации предложений и счёта слов.
 //! Источник правды — `docs/scan.js:134-300` (перенос `razdel/segmenters/sentenize.py`
 //! и `tokenize.py`), случаи — из комментария `docs/scan.js:134-141`.
+//!
+//! Весь файл закрыт фичей `ru`: без неё `segment` не существует.
+#![cfg(feature = "ru")]
 
 use humanizer_core::segment::{count_words, sentences};
 

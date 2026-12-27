@@ -1,5 +1,8 @@
 //! Паритетные тесты хард-банов и маркеров.
 //! Источник правды — `skills/humanizer-ru/scripts/humanizer_metrics/markers.py`.
+//!
+//! Весь файл закрыт фичей `ru`: без неё `markers` не существует.
+#![cfg(feature = "ru")]
 
 use humanizer_core::lang::ru::rules::GENRE_MUTED_BANS;
 use humanizer_core::markdown::mask_foreign;
