@@ -42,3 +42,27 @@ fn empty_text_yields_zero_mattr_without_panic() {
         assert!(repeat_stats(text).phrases.is_empty());
     }
 }
+
+// Ревью задачи 6, Minor: `to_lowercase()` юникодный и некоторые кодовые точки
+// (классика — `İ`, LATIN CAPITAL LETTER I WITH DOT ABOVE) разворачивает в
+// несколько символов («i» + COMBINING DOT ABOVE). Закрепляет инвариант из
+// doc-комментария `lexical::is_token_letter`: раз ни одна буква класса
+// `а-я`/`ё` так не разворачивается, такое расширение ГДЕ-ТО ЕЩЁ в строке не
+// должно сдвигать границы кириллических токенов и не должно паниковать.
+// Проверено отдельно по Python (`'İ'.lower()` даёт тот же `'i' + U+0307'`,
+// что и Rust `to_lowercase()`): `lexical_tokens` даёт `["кот", "собака"]`,
+// `repeat_stats` на той же паре абзацев — ту же фразу, что и здесь.
+#[test]
+fn tokenizer_survives_multi_char_lowercasing_elsewhere() {
+    assert_eq!(lexical_tokens("Кот İ собака"), vec!["кот", "собака"]);
+
+    let line = "Кот İ собака идёт по улице рано утром смотреть на небо \
+                каждый день без сна и отдыха снова.";
+    let text = format!("{line}\n\n{line}");
+    let stats = repeat_stats(&text);
+    assert_eq!(stats.phrases.len(), 1);
+    assert_eq!(
+        stats.phrases[0],
+        "собака идет по улице рано утром смотреть на небо каждый день без сна и отдыха снова"
+    );
+}

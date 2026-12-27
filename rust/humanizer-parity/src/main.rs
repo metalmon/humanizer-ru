@@ -114,6 +114,14 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "file": path,
                 "tokens": s.tokens,
                 "mattr": s.mattr,
+                // Контракт «до бита» (ревью Task 6, scripts/test_rust_parity.py
+                // ModuleSpec.bitwise): `FLOAT_TOLERANCE` харнесса физически не
+                // способен отличить совпадение от расхождения в последнем бите
+                // (1e-9 на семь порядков шире одного ULP у типичных значений
+                // MATTR). `to_bits()` — побитовое представление `f64` как u64
+                // (`transmute`, не обмен байт), харнесс сверяет его напрямую с
+                // `struct.pack('<d', ...)` на стороне Python.
+                "mattr_bits": s.mattr.to_bits(),
             })
         }
         // Python: `prose = strip_foreign(text); repeat_stats(prose)` — тот же

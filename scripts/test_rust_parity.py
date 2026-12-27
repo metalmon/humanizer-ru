@@ -12,9 +12,12 @@ skills/humanizer-ru/scripts/humanizer_metrics/. Этот харнесс не д�
 
 Новый модуль добавляется в MODULES одной записью ModuleSpec: источник случаев
 (cases), comparison-функция (compute, сводит текст к сравнимым полям — без
-ключа "file", он только у бинаря) и список полей, исключённых из сравнения
+ключа "file", он только у бинаря), список полей, исключённых из сравнения
 (exclude — нужен Task 5: не всё в report сравнимо один в один, например
-плавающая точка).
+плавающая точка), и список полей с контрактом «до бита» (bitwise — нужен
+ревью Task 6: для MATTR спецификация обещает не допуск, а побитовое
+совпадение f64, которое FLOAT_TOLERANCE физически не способен проверить —
+см. ModuleSpec.bitwise и _float_bits ниже).
 
 Python читает файлы через Path.read_text() — это universal newlines, CRLF и
 одинокий CR уже схлопнуты в LF. Rust-крейт сам такого не делает (хост
@@ -36,6 +39,7 @@ import importlib.util
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -55,6 +59,21 @@ from humanizer_metrics.structure import structure_stats  # noqa: E402
 from razdel import sentenize  # noqa: E402
 
 FLOAT_TOLERANCE = 1e-9  # шаг 5 task-5-brief.md: плавающая точка — не строковое равенство.
+
+
+def _float_bits(value: float) -> int:
+    """Биты `f64` как беззнаковое 64-битное целое, little-endian — то же
+    представление, что даёт Rust `f64::to_bits()` на x86/x64/ARM (везде, где
+    реально гоняется этот харнесс: `to_bits()` — это `transmute` без обмена
+    байт, и сравнивать его с `struct.pack('<d', ...)` корректно ровно на
+    little-endian архитектурах).
+
+    Нужна для полей из `ModuleSpec.bitwise` (ревью Task 6): `FLOAT_TOLERANCE`
+    (1e-9) на семь порядков шире одного ULP вблизи типичных значений MATTR
+    (~1e-16–1e-17) и физически не ловит расхождение в последнем бите —
+    «совпадает до бита» проверяется только явным сравнением битового
+    представления, не разностью с допуском."""
+    return struct.unpack("<Q", struct.pack("<d", value))[0]
 
 CORPUS_DIRS = ("raw", "human", "humanized", "literary", "modern")
 
@@ -150,8 +169,17 @@ def _compute_structure(text: str) -> dict:
 
 
 def _compute_lexical(text: str) -> dict:
-    """Лексическое разнообразие — `lexical_stats()` на той же прозе, что и ритм."""
-    return lexical_stats(strip_foreign(text)).as_dict()
+    """Лексическое разнообразие — `lexical_stats()` на той же прозе, что и ритм.
+
+    `mattr_bits` — побитовое представление `mattr` (см. `_float_bits`), для
+    сверки по контракту «до бита» (`ModuleSpec.bitwise`, ревью Task 6).
+    `mattr` остаётся в словаре и сравнивается как раньше, на допуске — это
+    не дублирование, а дополнительный сигнал: если когда-нибудь разойдётся
+    именно `mattr_bits` при совпадающем (в допуске) `mattr`, диагностика
+    харнесса укажет точно на это поле, а не потеряется в допуске."""
+    stats = lexical_stats(strip_foreign(text)).as_dict()
+    stats["mattr_bits"] = _float_bits(stats["mattr"])
+    return stats
 
 
 def _compute_repeats(text: str) -> dict:
@@ -189,6 +217,14 @@ class ModuleSpec:
     compute: Callable[[str], dict]
     rust_module: str = ""  # пусто — тот же ключ, что в MODULES
     exclude: tuple[str, ...] = field(default_factory=tuple)
+    # Поля с контрактом «до бита», не «в пределах допуска» (ревью Task 6).
+    # Видимая запись, как и exclude — не ветка, зашитая в run_module под
+    # конкретное имя модуля. compute() обязан положить в словарь целое
+    # (`_float_bits(...)`, не сам float) под этим именем с обеих сторон —
+    # у целых `_values_equal` и так строгое равенство, но run_module ниже
+    # вдобавок проверяет, что поле вообще присутствует, и на расхождении
+    # печатает ULP, а не просто "py != rust".
+    bitwise: tuple[str, ...] = field(default_factory=tuple)
 
 
 # Новый модуль — одна запись здесь.
@@ -211,7 +247,10 @@ MODULES: dict[str, ModuleSpec] = {
     # Границы str.splitlines() (LS/PS и т.п.) — не на корпусе, см. ревью задачи 5.
     "structure-cases": ModuleSpec(cases=_structure_boundary_cases, compute=_compute_structure,
                                    rust_module="structure", exclude=("title_case_headings",)),
-    "lexical": ModuleSpec(cases=_corpus_cases, compute=_compute_lexical),
+    # mattr — контракт «до бита» (см. doc-комментарий lexical.rs и ревью
+    # Task 6): FLOAT_TOLERANCE для него слишком грубый допуск.
+    "lexical": ModuleSpec(cases=_corpus_cases, compute=_compute_lexical,
+                           bitwise=("mattr_bits",)),
     "repeats": ModuleSpec(cases=_corpus_cases, compute=_compute_repeats),
 }
 
@@ -269,14 +308,36 @@ def run_module(name: str, spec: ModuleSpec, binary: Path, tmp_root: Path) -> tup
         if rust is None:
             failures.append(f"{label} [{name}]: нет ответа от humanizer-parity")
             continue
+
+        case_failures: list[str] = []
+        for bf in spec.bitwise:
+            # Громкая проверка самого контракта, не только значений: если
+            # compute() или Rust-ветка когда-нибудь перестанут класть это
+            # поле, молчаливый пропуск превратил бы «сверено до бита» в
+            # непроверку под тем же зелёным именем модуля.
+            if bf not in py or bf not in rust:
+                case_failures.append(
+                    f"{label} [{name}.{bf}]: поле для сверки «до бита» не нашлось "
+                    f"(py есть={bf in py}, rust есть={bf in rust}) — контракт не проверен"
+                )
+            elif py[bf] != rust[bf]:
+                ulp = abs(int(py[bf]) - int(rust[bf]))
+                case_failures.append(
+                    f"{label} [{name}.{bf}]: побитовое расхождение, ULP={ulp}\n"
+                    f"      py   {py[bf]!r}\n      rust {rust[bf]!r}"
+                )
+
+        skip = set(spec.exclude) | set(spec.bitwise)
         diffs = {
             k: (v, rust.get(k))
             for k, v in py.items()
-            if k not in spec.exclude and not _values_equal(v, rust.get(k))
+            if k not in skip and not _values_equal(v, rust.get(k))
         }
-        if diffs:
-            for fld, (pv, rv) in diffs.items():
-                failures.append(f"{label} [{name}.{fld}]: py != rust\n      py   {pv!r}\n      rust {rv!r}")
+        for fld, (pv, rv) in diffs.items():
+            case_failures.append(f"{label} [{name}.{fld}]: py != rust\n      py   {pv!r}\n      rust {rv!r}")
+
+        if case_failures:
+            failures.extend(case_failures)
         else:
             passed += 1
     return passed, len(cases), failures

@@ -134,6 +134,14 @@ fn is_heading_line(line: &str) -> bool {
 /// (`repeats.py:_runs`). Латиница/цифры и знаки пунктуации рвут цепочку;
 /// любой другой символ, не матчащийся ни одной из трёх альтернатив
 /// токенизатора Python, пропускается и цепочку НЕ рвёт.
+///
+/// `to_lowercase()` здесь юникодный, как и в `lexical.rs::lexical_tokens` —
+/// безопасно по той же причине: ни одна буква класса `is_token_letter`
+/// (`а-я`/`ё`) не разворачивается в несколько кодовых точек (см.
+/// doc-комментарий [`crate::lexical::is_token_letter`]; контрпример вроде
+/// `İ` → `i` + COMBINING DOT ABOVE нерелевантен — не кириллица, токенизатор
+/// отверг бы её в любом случае). Покрыто тестом
+/// `tests/lexical.rs::tokenizer_survives_multi_char_lowercasing_elsewhere`.
 fn repeat_runs(line: &str) -> Vec<Vec<String>> {
     let lowered = line.to_lowercase();
     let chars: Vec<char> = lowered.chars().collect();
