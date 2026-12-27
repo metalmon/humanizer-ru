@@ -5,4 +5,5 @@
 //! Python-эталона `skills/humanizer-ru/scripts/humanizer_metrics/` один за
 //! другим, каждый сверяется с Python на `eval/corpus` отдельным харнессом.
 
+pub mod lang;
 pub mod markdown;

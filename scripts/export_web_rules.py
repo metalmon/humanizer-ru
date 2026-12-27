@@ -20,25 +20,44 @@ structure.py, lexical.py и repeats.py и печатает их в один JS-�
   проверяет scripts/test_web_parity.py на корпусе.
 Литеральные фразы уходят как есть, экранирует их уже JS.
 
+Второй выход, `--rust`, печатает rust/humanizer-core/src/lang/ru/rules.rs —
+тот же принцип, но правок над Python-регулярками ровно две (fancy-regex
+юникодный по \\b/\\w, как и Python re, в отличие от JS): `(?i)` в начало
+каждого паттерна (Python компилирует всё под re.IGNORECASE) и `\\n` -> `\\r?\\n`
+вне символьных классов (текст хоста может прийти с CRLF, спаны считаются по
+исходной строке). Литералы SCANNER уходят неэкранированными, экранирует Rust.
+
 Использование:
   python scripts/export_web_rules.py            # перезаписать docs/scan-rules.js
   python scripts/export_web_rules.py --check    # гейт: файл актуален?
+  python scripts/export_web_rules.py --rust            # перезаписать rules.rs
+  python scripts/export_web_rules.py --rust --check    # гейт: rules.rs актуален?
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "humanizer-ru" / "scripts"))
 
+# Консоль Windows (cp1252, cp1251) не печатает кириллицу и ✓/✗: скрипт пишет UTF-8.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 from humanizer_metrics import (burstiness, context_review, editorial, facts, lexical, markdown, markers,  # noqa: E402
                                 morphology, repeats, score, structure)
+from humanizer_metrics import NON_RUSSIAN_SHARE, NON_RUSSIAN_WARNING  # noqa: E402
 
 OUT = ROOT / "docs" / "scan-rules.js"
+OUT_RUST = ROOT / "rust" / "humanizer-core" / "src" / "lang" / "ru" / "rules.rs"
 
 # Граница слова, одинаковая для начала и конца: слева буква и справа нет,
 # либо слева нет и справа буква.
@@ -197,6 +216,275 @@ def build() -> dict:
     }
 
 
+# --- Экспорт для Rust: rust/humanizer-core/src/lang/ru/rules.rs -----------
+# Та же цель, что у JS-экспорта (один источник правды), но перевод проще: в
+# fancy-regex/regex \b и \w юникодные, как в Python re, разворачивать их не
+# нужно. Решения задачи 2 (.superpowers/sdd/2026-12-27-humanizer-rust-core/
+# task-2-brief.md): ровно ДВЕ правки паттерна, литералы SCANNER печатаются
+# неэкранированными с пометкой MarkerKind::Literal (экранирует Rust в задаче 3).
+def rust_pattern(pattern: str) -> str:
+    """(?i) в начало и \\n -> \\r?\\n вне символьных классов [...] — только для
+    РЕГЕКСОВ. Литеральные фразы (MarkerKind::Literal) через эту функцию не
+    проходят, их печатает rust_str() как есть."""
+    out: list[str] = []
+    depth = 0
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            nxt = pattern[i + 1] if i + 1 < len(pattern) else ""
+            out.append(r"\r?\n" if nxt == "n" and depth == 0 else pattern[i:i + 2])
+            i += 2
+            continue
+        if c == "[":
+            depth += 1
+        elif c == "]" and depth:
+            depth -= 1
+        out.append(c)
+        i += 1
+    return "(?i)" + "".join(out)
+
+
+# rustc отказывается компилировать литерал (в том числе raw-строку — там
+# вообще нет экранирования) с кодпоинтом Bidi_Control без \u{...}
+# (text_direction_codepoint_in_literal), а clippy -D warnings банит в литерале
+# и прочие невидимые (clippy::invisible_characters: ZERO WIDTH, BOM, word
+# joiner, Mongolian vowel separator...). Один паттерн markers.py ("невидимые
+# символы") как раз их перечисляет — экранируем точечно, остальной текст нет.
+# Категория Cf (Format) покрывает весь этот список разом; добавляем отдельно
+# только NNBSP (U+202F) — он Zs, но тоже невидимый по сути (тонкий пробел).
+def _needs_escape(c: str) -> bool:
+    return unicodedata.category(c) == "Cf" or ord(c) == 0x202F
+
+
+def rust_str(s: str) -> str:
+    """Rust-строка для содержимого s. Почти всегда raw r"..."/r#"..."#/... с
+    минимальным числом #, которого хватает содержимому (кавычки, решётки,
+    юникод берутся как есть). Если встретился невидимый/bidi-символ — raw тут
+    не годится (экранировать нечем), печатается обычная строка с \\u{...}."""
+    if any(_needs_escape(c) for c in s):
+        out = []
+        for c in s:
+            if c == "\\":
+                out.append("\\\\")
+            elif c == '"':
+                out.append('\\"')
+            elif _needs_escape(c):
+                out.append(f"\\u{{{ord(c):x}}}")
+            else:
+                out.append(c)
+        return '"' + "".join(out) + '"'
+    n = 0
+    while ("\"" + "#" * n) in s:
+        n += 1
+    h = "#" * n
+    return f'r{h}"{s}"{h}'
+
+
+def rust_markers() -> list[tuple[str, str, str, str]]:
+    """(категория, имя, паттерн-или-фраза, MarkerKind) — те же три ветки, что
+    markers.py:scan_markers (строки 555-573): кортеж и "re:"-строка — регекс,
+    остальное — литеральная фраза (в Python экранируется re.escape, здесь нет)."""
+    rows: list[tuple[str, str, str, str]] = []
+    for cat, phrases in markers.SCANNER.items():
+        for phrase in phrases:
+            if isinstance(phrase, tuple):
+                label, pat = phrase
+                rows.append((cat, label, rust_pattern(pat), "Regex"))
+            elif phrase.startswith("re:"):
+                pat = phrase[3:]
+                rows.append((cat, pat, rust_pattern(pat), "Regex"))
+            else:
+                rows.append((cat, phrase, phrase, "Literal"))
+    return rows
+
+
+def build_rust() -> dict:
+    """Дерево для rules.rs. Группы из решения 1 брифа задачи 2 (hard_bans,
+    markers, freq_bans, genre_muted_bans, genre_muted_categories, genres,
+    readiness + function_words), плюс модули констант score/burstiness/
+    structure/lexical/repeats/markdown (решение 1) и morphology + non_russian_*
+    (решение 2 — значения, которые docs/scan.js и hints.js прописывают
+    руками). review/context_review/time_*/day_kind не экспортируются: это
+    facts.py и редакторские подсказки, вне v1 (facts.rs — этап 2)."""
+    return {
+        "hard_bans": [(n, rust_pattern(p)) for n, p in markers.HARD_BANS],
+        "markers": rust_markers(),
+        "freq_bans": sorted(markers.FREQ_BANS.items()),
+        "genre_muted_bans": [(g, sorted(v)) for g, v in sorted(markers.GENRE_MUTED_BANS.items())],
+        "genre_muted_categories": [(g, sorted(v)) for g, v in sorted(markers.GENRE_MUTED_CATEGORIES.items())],
+        "genres": list(markers.GENRES),
+        "function_words": sorted(repeats.FUNCTION_WORDS),
+        "readiness": [(k, rust_pattern(v)) for k, v in editorial.READINESS.items()],
+        "readiness_labels": list(editorial.LABELS.items()),
+        "readiness_actions": list(editorial.ACTIONS.items()),
+        "non_russian_share": NON_RUSSIAN_SHARE,
+        "non_russian_warning": NON_RUSSIAN_WARNING,
+        "modules": {
+            "score": {
+                "EM_DASH_NAME": score.EM_DASH_NAME,
+                "COPY_PASTE_CATEGORY": score.COPY_PASTE_CATEGORY,
+                "SIGNATURE_CATEGORY": score.SIGNATURE_CATEGORY,
+                "SIGNATURE_FIRST": score.SIGNATURE_FIRST,
+                "SIGNATURE_NEXT": score.SIGNATURE_NEXT,
+                "SIGNATURE_MAX": score.SIGNATURE_MAX,
+                "CHAT_WRAP_CATEGORY": score.CHAT_WRAP_CATEGORY,
+                "CHAT_WRAP_EACH": score.CHAT_WRAP_EACH,
+                "CHAT_WRAP_MAX": score.CHAT_WRAP_MAX,
+                "BAND_CLEAN": score.BAND_CLEAN,
+                "BAND_EDIT": score.BAND_EDIT,
+                "HUMAN_ZERO_SHARE": list(score.HUMAN_ZERO_SHARE),
+                "STERILE_MIN_WORDS": score.STERILE_MIN_WORDS,
+                "STACCATO_PENALTY": score.STACCATO_PENALTY,
+                "STACCATO_PENALTY_MAX": score.STACCATO_PENALTY_MAX,
+                "LEX_THRESHOLD": score.LEX_THRESHOLD,
+                "LEX_SLOPE": score.LEX_SLOPE,
+                "LEX_PENALTY_MAX": score.LEX_PENALTY_MAX,
+                "LEX_MUTED_GENRES": sorted(score.LEX_MUTED_GENRES),
+                "DENSITY_MIN_WORDS": score.DENSITY_MIN_WORDS,
+                "NV_PENALTY_MAX": score.NV_PENALTY_MAX,
+                "REPEAT_SHOW": score.REPEAT_SHOW,
+            },
+            "burstiness": {
+                "CV_HUMAN_TARGET": burstiness.CV_HUMAN_TARGET,
+                "STACCATO_MAX_WORDS": burstiness.STACCATO_MAX_WORDS,
+                "STACCATO_MIN_RUN": burstiness.STACCATO_MIN_RUN,
+            },
+            "structure": {
+                "PARA_CV_AI": structure.PARA_CV_AI,
+                "PARA_MIN_COUNT": structure.PARA_MIN_COUNT,
+                "LISTICLE_SHARE_AI": structure.LISTICLE_SHARE_AI,
+                "LISTICLE_MIN_ITEMS": structure.LISTICLE_MIN_ITEMS,
+            },
+            "lexical": {
+                "LEX_WINDOW": lexical.LEX_WINDOW,
+                "LEX_MAX_TOKENS": lexical.LEX_MAX_TOKENS,
+                "LEX_MIN_TOKENS": lexical.LEX_MIN_TOKENS,
+            },
+            "repeats": {
+                "REPEAT_N": repeats.REPEAT_N,
+                "REPEAT_MAX_TOKENS": repeats.REPEAT_MAX_TOKENS,
+                "REPEAT_MIN_CONTENT": repeats.REPEAT_MIN_CONTENT,
+                "REPEAT_MIN_PHRASES": repeats.REPEAT_MIN_PHRASES,
+            },
+            "markdown": {
+                "QUOTE_MAX_WORDS": markdown.QUOTE_MAX_WORDS,
+                "GAP": markdown.GAP,
+            },
+            "morphology": {
+                "NV_TARGET": morphology.NV_TARGET,
+                "NOMINAL_SUFFIXES": list(morphology._NOMINAL_SUFFIXES),
+                "VERBAL": sorted(morphology._VERBAL),
+                "NOUN": sorted(morphology._NOUN),
+            },
+        },
+    }
+
+
+def fmt_const(name: str, value) -> str:
+    """Одна строка `pub const NAME: Type = значение;` — тип выводится по
+    форме Python-значения. Единственные формы, которые реально встречаются в
+    модулях build_rust(): скаляр, список строк, список пар (int, float)."""
+    if isinstance(value, float):
+        return f"pub const {name}: f64 = {value!r};\n"
+    if isinstance(value, int):
+        return f"pub const {name}: usize = {value};\n"
+    if isinstance(value, str):
+        return f"pub const {name}: &str = {rust_str(value)};\n"
+    if isinstance(value, (list, tuple)) and value:
+        if all(isinstance(x, str) for x in value):
+            items = ", ".join(rust_str(x) for x in value)
+            return f"pub const {name}: &[&str] = &[{items}];\n"
+        if all(isinstance(x, tuple) and len(x) == 2
+               and isinstance(x[0], int) and isinstance(x[1], float) for x in value):
+            items = ", ".join(f"({a}, {b!r})" for a, b in value)
+            return f"pub const {name}: &[(usize, f64)] = &[{items}];\n"
+    raise SystemExit(f"[export] не знаю, как напечатать {name} = {value!r}")
+
+
+def render_rust() -> str:
+    data = build_rust()
+    lines: list[str] = [
+        "// Сгенерировано scripts/export_web_rules.py --rust из humanizer_metrics.\n",
+        "// Не редактировать руками: гейт `export_web_rules.py --rust --check` в CI сравнит с источником.\n",
+        "\n",
+        "use crate::lang::MarkerKind;\n",
+        "\n",
+    ]
+
+    def pairs_str_str(name: str, items: list[tuple[str, str]]) -> None:
+        lines.append(f"pub const {name}: &[(&str, &str)] = &[\n")
+        for a, b in items:
+            lines.append(f"    ({rust_str(a)}, {rust_str(b)}),\n")
+        lines.append("];\n\n")
+
+    pairs_str_str("HARD_BANS", data["hard_bans"])
+
+    # Тип — (категория, имя, паттерн, MarkerKind): markers.py:scan_markers
+    # (строки 555-573) не сводит label и pat к одной строке — для элементов-
+    # кортежей label (человекочитаемая метка отчёта) и pat (регекс) РАЗНЫЕ
+    # значения, второй &str в типе из брифа задачи 2 их не умещает без потерь.
+    lines.append("pub const MARKERS: &[(&str, &str, &str, MarkerKind)] = &[\n")
+    for cat, label, pat, kind in data["markers"]:
+        lines.append(f"    ({rust_str(cat)}, {rust_str(label)}, {rust_str(pat)}, MarkerKind::{kind}),\n")
+    lines.append("];\n\n")
+
+    lines.append("pub const FREQ_BANS: &[(&str, usize)] = &[\n")
+    for name, per in data["freq_bans"]:
+        lines.append(f"    ({rust_str(name)}, {per}),\n")
+    lines.append("];\n\n")
+
+    def genre_table(name: str, items: list[tuple[str, list[str]]]) -> None:
+        lines.append(f"pub const {name}: &[(&str, &[&str])] = &[\n")
+        for genre, vals in items:
+            vals_src = ", ".join(rust_str(v) for v in vals)
+            lines.append(f"    ({rust_str(genre)}, &[{vals_src}]),\n")
+        lines.append("];\n\n")
+
+    genre_table("GENRE_MUTED_BANS", data["genre_muted_bans"])
+    genre_table("GENRE_MUTED_CATEGORIES", data["genre_muted_categories"])
+
+    genres_src = ", ".join(rust_str(g) for g in data["genres"])
+    lines.append(f"pub const GENRES: &[&str] = &[{genres_src}];\n\n")
+
+    words_src = ", ".join(rust_str(w) for w in data["function_words"])
+    lines.append(f"pub const FUNCTION_WORDS: &[&str] = &[{words_src}];\n\n")
+
+    pairs_str_str("READINESS", data["readiness"])
+    pairs_str_str("READINESS_LABELS", data["readiness_labels"])
+    pairs_str_str("READINESS_ACTIONS", data["readiness_actions"])
+
+    lines.append(f"pub const NON_RUSSIAN_SHARE: f64 = {data['non_russian_share']!r};\n")
+    lines.append(f"pub const NON_RUSSIAN_WARNING: &str = {rust_str(data['non_russian_warning'])};\n\n")
+
+    for mod_name, consts in data["modules"].items():
+        lines.append(f"pub mod {mod_name} {{\n")
+        for const_name, value in consts.items():
+            lines.append("    " + fmt_const(const_name, value))
+        lines.append("}\n\n")
+
+    return "".join(lines)
+
+
+def rustfmt(text: str) -> str:
+    """Прогоняет текст через `rustfmt` (edition 2021, как у humanizer-core).
+
+    Строковые литералы печатаются по одной записи на строку и этим легко
+    перехлёстывают предел rustfmt в 100 символов — без форматирования коммит
+    не пройдёт `cargo fmt --check` в CI. `ignore` в rustfmt.toml для этого не
+    годится (нестабильная фича, только nightly), поэтому форматируем сам
+    вывод генератора и сравниваем/пишем уже его."""
+    exe = shutil.which("rustfmt")
+    if not exe:
+        raise SystemExit("[export] rustfmt не найден в PATH — нужен для `--rust` "
+                          "(rustup component add rustfmt)")
+    res = subprocess.run([exe, "--edition", "2021"], input=text, capture_output=True,
+                          text=True, encoding="utf-8", check=False)
+    if res.returncode != 0:
+        raise SystemExit(f"[export] rustfmt упал на сгенерированном rules.rs:\n{res.stderr}")
+    return res.stdout
+
+
 def render() -> str:
     body = json.dumps(build(), ensure_ascii=False, indent=1)
     return (
@@ -209,7 +497,27 @@ def render() -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="не писать, только сравнить с docs/scan-rules.js")
+    ap.add_argument("--rust", action="store_true",
+                     help="экспорт в rust/humanizer-core/src/lang/ru/rules.rs вместо docs/scan-rules.js")
     args = ap.parse_args()
+
+    if args.rust:
+        n = len(markers.HARD_BANS)
+        m = sum(len(v) for v in markers.SCANNER.values())
+        fresh_rust = rustfmt(render_rust())
+        if args.check:
+            current = OUT_RUST.read_text(encoding="utf-8") if OUT_RUST.exists() else ""
+            if current != fresh_rust:
+                print(f"[export] ✗ {OUT_RUST.relative_to(ROOT)} отстаёт от Python-источников: "
+                      "запустите python scripts/export_web_rules.py --rust")
+                return 1
+            print(f"[export] ✓ rules.rs актуален: банов {n}, маркеров {m}")
+            return 0
+        OUT_RUST.parent.mkdir(parents=True, exist_ok=True)
+        OUT_RUST.write_text(fresh_rust, encoding="utf-8")
+        print(f"[export] записан {OUT_RUST.relative_to(ROOT)} ({len(fresh_rust)} байт)")
+        return 0
+
     fresh = render()
     if args.check:
         current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""

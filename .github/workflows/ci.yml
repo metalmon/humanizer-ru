@@ -169,6 +169,9 @@ jobs:
       - name: rustfmt и clippy в toolcache раннера
         run: rustup component add rustfmt clippy
 
+      - name: Генератор правил для Rust актуален (export_web_rules.py --rust --check)
+        run: python scripts/test_export_rust.py
+
       - name: Форматирование (cargo fmt --check)
         working-directory: rust
         run: cargo fmt --check

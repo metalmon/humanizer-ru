@@ -34,6 +34,9 @@ CANON = ROOT / "skills" / "humanizer-ru" / "SKILL.md"
 # категории сканера и одобренные примеры «до/после» живут теперь здесь.
 CATALOG = ROOT / "skills" / "humanizer-ru" / "references" / "catalog.md"
 SKILL_DIR = ROOT / "skills" / "humanizer-ru"
+# Сгенерирован scripts/export_web_rules.py --rust; не должен разойтись числом
+# пунктов с markers.py (та же страховка, что ниже даёт check_counts для JS).
+RULES_RS = ROOT / "rust" / "humanizer-core" / "src" / "lang" / "ru" / "rules.rs"
 
 EXPECTED_PATTERNS = 67
 EXPECTED_HARD_BANS = 21
@@ -76,6 +79,35 @@ def check_counts(text: str) -> None:
     else:
         notes.append(f"✓ категорий сканера в SKILL.md: {scanner_cats}")
     notes.append(f"  (лексический движок markers.SCANNER покрывает {len(SCANNER)})")
+
+
+def _rust_const_block(rust_text: str, const_name: str) -> str:
+    """Тело массива `pub const NAME: ... = &[\\n ... \\n];` — генератор
+    (export_web_rules.py --rust) печатает ровно по одной записи на строку,
+    этим и пользуемся для подсчёта."""
+    m = re.search(rf"pub const {const_name}:[^=]*=\s*&\[\n(.*?)\n\];", rust_text, re.DOTALL)
+    return m.group(1) if m else ""
+
+
+def check_rust_rules() -> None:
+    """rules.rs (scripts/export_web_rules.py --rust) не должен разойтись
+    числом пунктов с markers.py: независимая от гейта `--rust --check`
+    страховка на случай ошибки счёта в самом генераторе."""
+    if not RULES_RS.exists():
+        errors.append(f"нет {RULES_RS} — запустите python scripts/export_web_rules.py --rust")
+        return
+    rust_text = RULES_RS.read_text(encoding="utf-8")
+    hard_bans_rs = len(re.findall(r"^    \(", _rust_const_block(rust_text, "HARD_BANS"), re.MULTILINE))
+    markers_rs = len(re.findall(r"^    \(", _rust_const_block(rust_text, "MARKERS"), re.MULTILINE))
+    scanner_total = sum(len(v) for v in SCANNER.values())
+    if hard_bans_rs != len(HARD_BANS):
+        errors.append(f"rules.rs HARD_BANS={hard_bans_rs}, ожидалось {len(HARD_BANS)} (markers.HARD_BANS)")
+    else:
+        notes.append(f"✓ rules.rs HARD_BANS: {hard_bans_rs}")
+    if markers_rs != scanner_total:
+        errors.append(f"rules.rs MARKERS={markers_rs}, ожидалось {scanner_total} (markers.SCANNER)")
+    else:
+        notes.append(f"✓ rules.rs MARKERS: {markers_rs}")
 
 
 def _approved_examples(text: str) -> list[tuple[int, str]]:
@@ -273,6 +305,7 @@ def main() -> int:
     both = skill_text + "\n" + catalog_text
     check_patterns(catalog_text)
     check_counts(catalog_text)
+    check_rust_rules()
     check_frontmatter(skill_text)
     check_scanner_ships_with_skill()
     check_ascii_filenames()
