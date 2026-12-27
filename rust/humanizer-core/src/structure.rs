@@ -20,19 +20,32 @@
 //! через regex (`fancy-regex`, без lookaround/backreference, обычный
 //! `find_iter` вместо отсутствующего в крейте метода `split`).
 //!
-//! `text.splitlines()` Python режет не только по `\n`, но и по CR и ряду
-//! Unicode-разделителей строк — в этом модуле (как и в `markdown.rs`) строки
-//! режутся по `\n` (`\r`, если есть, остаётся хвостом строки и срезается
-//! вместе с прочими пробелами там, где Python делает `rstrip`/`strip`).
-//! Единственное наблюдаемое расхождение — текст с ОДИНОКИМ `\r` без `\n`
-//! (вне корпуса сверки, где CRLF уже нормализован харнессом в LF) — находка,
-//! не часть этой задачи.
+//! `count_title_case_headings`, `is_truncated` и подсчёт строк-пунктов списка
+//! в `structure_stats` режут текст на строки через [`split_python_lines`] —
+//! порт `str.splitlines()` Python, а не `str::split('\n')`: Python считает
+//! границей строки не только `\n`, но и `\r`, `\r\n` (ОДНОЙ границей, не
+//! двумя), `\v` (`\x0b`), `\f` (`\x0c`), `\x1c`, `\x1d`, `\x1e`, NEL (`\u{85}`),
+//! LS (`\u{2028}`) и PS (`\u{2029}`). Это не экзотика: LS/PS переживают
+//! копирование текста из веб-страниц и rich-text редакторов. Разница заметна
+//! не только в побочных полях — она переворачивает `is_truncated`: текст
+//! «...хватило слов.\u{2028}Коротко тут» без единого `\n` Python считает
+//! НЕоборванным (`splitlines()` видит «Коротко тут» отдельной короткой
+//! строкой и попадает под исключение «меньше 4 слов»), а `split('\n')` видел
+//! бы его одной длинной строкой без знака конца предложения — `is_truncated`
+//! дал бы `true` (измерено и заведено регрессией, см. task-5-report.md,
+//! Important 2). `markdown.rs` сюда не относится: соответствующий ему
+//! `_classify` в `markdown.py` сам режет через `text.split("\n")`, не
+//! `splitlines()`, так что `markdown.rs`'s `split('\n')` уже верен.
+//!
+//! Абзацы режутся отдельно, по `\n\s*\n` (`re.split` в Python, см.
+//! [`split_blank_lines`]) — это именно буквальный `\n`, Python тоже не зовёт
+//! тут `splitlines()`, так что `split_python_lines` сюда не подставляется.
 
 use std::sync::LazyLock;
 
 use fancy_regex::Regex;
 
-use crate::burstiness::{population_stdev, pyround};
+use crate::burstiness::{compile, population_stdev, pyround};
 use crate::segment::sentences;
 
 // Пороги `PARA_CV_AI`/`PARA_MIN_COUNT`/`LISTICLE_SHARE_AI`/`LISTICLE_MIN_ITEMS`
@@ -61,11 +74,6 @@ pub struct StructureStats {
     pub truncated_ending: bool,
 }
 
-fn compile(pattern: &str) -> Regex {
-    Regex::new(pattern)
-        .unwrap_or_else(|e| panic!("паттерн structure.rs не скомпилировался: {pattern:?}: {e}"))
-}
-
 /// Строка-пункт списка: маркер «- * •» или «1. / 1)» в начале строки.
 static LIST_RE: LazyLock<Regex> = LazyLock::new(|| compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S"));
 /// Слово кириллицей для разбора заголовков (дефис внутри слова не рвёт его).
@@ -83,6 +91,55 @@ fn find_words(s: &str) -> Vec<&str> {
         .filter_map(|m| m.ok())
         .map(|m| m.as_str())
         .collect()
+}
+
+/// Разделители `str.splitlines()` Python (см. doc-комментарий модуля).
+fn is_line_terminator(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\u{0b}'
+            | '\u{0c}'
+            | '\u{1c}'
+            | '\u{1d}'
+            | '\u{1e}'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Порт `str.splitlines()` без `keepends` (терминаторы в результат не
+/// попадают, как и в Python по умолчанию). `\r\n` — ОДНА граница, не две:
+/// после одинокого `\r` подглядываем следующий символ и, если это `\n`,
+/// поглощаем оба. Текст без завершающего терминатора не даёт хвостовой
+/// пустой строки (`"a\n".splitlines() == ["a"]`, не `["a", ""]`) — и пустой
+/// вход даёт пустой список (`"".splitlines() == []`), а не список из одной
+/// пустой строки, как было бы у `"".split('\n')`.
+fn split_python_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some(&(idx, c)) = chars.peek() {
+        if is_line_terminator(c) {
+            lines.push(&text[start..idx]);
+            chars.next();
+            let mut end = idx + c.len_utf8();
+            if c == '\r' {
+                if let Some(&(idx2, '\n')) = chars.peek() {
+                    chars.next();
+                    end = idx2 + '\n'.len_utf8();
+                }
+            }
+            start = end;
+        } else {
+            chars.next();
+        }
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
 }
 
 /// Непересекающиеся куски `text`, разрезанного по `\n\s*\n` (`re.split`).
@@ -117,8 +174,8 @@ fn is_common_noun_capitalized(word: &str) -> bool {
 
 /// Заголовки, где с заглавной стоит не только первое слово: «Ранняя Жизнь и
 /// Образование». В русском так не пишут, это калька с английского.
-pub fn count_title_case_headings(text: &str) -> usize {
-    let lines: Vec<&str> = text.split('\n').collect();
+fn count_title_case_headings(text: &str) -> usize {
+    let lines: Vec<&str> = split_python_lines(text);
     let mut hits = 0usize;
     for (i, &raw) in lines.iter().enumerate() {
         let s = raw.trim();
@@ -154,8 +211,8 @@ pub fn count_title_case_headings(text: &str) -> usize {
 /// скопировал как есть. Последняя содержательная строка прозы обязана
 /// заканчиваться знаком конца предложения.
 pub fn is_truncated(text: &str) -> bool {
-    let lines: Vec<&str> = text
-        .split('\n')
+    let lines: Vec<&str> = split_python_lines(text)
+        .into_iter()
         .map(str::trim_end)
         .filter(|ln| !ln.trim().is_empty())
         .collect();
@@ -199,8 +256,8 @@ pub fn structure_stats(text: &str) -> StructureStats {
     let stdev = population_stdev(&sent_lens, mean);
     let cv = if mean != 0.0 { stdev / mean } else { 0.0 };
 
-    let lines: Vec<&str> = text
-        .split('\n')
+    let lines: Vec<&str> = split_python_lines(text)
+        .into_iter()
         .filter(|ln| !ln.trim().is_empty())
         .collect();
     let list_items = lines

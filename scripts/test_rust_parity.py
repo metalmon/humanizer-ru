@@ -122,6 +122,20 @@ def _compute_markers(text: str) -> dict:
     }
 
 
+def _structure_boundary_cases() -> list[tuple[str, str]]:
+    """Границы `structure_stats`/`is_truncated`, которых нет в корпусе
+    `eval/corpus` — ревью задачи 5 (Important 2): `str.splitlines()` в Python
+    режет строки шире, чем `\\n` (LS/PS/NEL/`\\v`/`\\f`/`\\x1c-\\x1e`/CR), и это
+    переживает copy-paste из веб-страниц и rich-text редакторов. Без этого на
+    стороне Rust `is_truncated` переворачивает результат."""
+    return [
+        (
+            "[u2028-last-line-short]",
+            "Вводные слова тут достаточно длинные чтобы хватило слов. Коротко тут",
+        ),
+    ]
+
+
 def _compute_rhythm(text: str) -> dict:
     """Ритм предложений — `rhythm()` на ПРОЗЕ (`strip_foreign`), тот же вход,
     что получает `rhythm()` внутри `humanizer_metrics.analyze`."""
@@ -182,6 +196,9 @@ MODULES: dict[str, ModuleSpec] = {
     # молчаливое отсутствие поля: задача 8 вернёт его в сравнение.
     "structure": ModuleSpec(cases=_corpus_cases, compute=_compute_structure,
                              exclude=("title_case_headings",)),
+    # Границы str.splitlines() (LS/PS и т.п.) — не на корпусе, см. ревью задачи 5.
+    "structure-cases": ModuleSpec(cases=_structure_boundary_cases, compute=_compute_structure,
+                                   rust_module="structure", exclude=("title_case_headings",)),
 }
 
 

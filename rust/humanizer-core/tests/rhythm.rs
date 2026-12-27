@@ -40,3 +40,21 @@ fn truncated_ending_is_detected() {
     assert!(is_truncated("Предложение обрывается на полу"));
     assert!(!is_truncated("Предложение закончено."));
 }
+
+// Ревью задачи 5, Important 2: `str.splitlines()` в Python режет строки не
+// только по `\n`, но и по LS (U+2028) — переживает copy-paste из веб-страниц
+// и rich-text редакторов. В этом тексте нет НИ ОДНОГО `\n`, только `\u{2028}`
+// между предложениями. Измерено: `python3 -c "from humanizer_metrics.structure
+// import is_truncated; print(is_truncated('Вводные слова тут достаточно
+// длинные чтобы хватило слов. Коротко тут'))"` даёт `False` — Python
+// видит «Коротко тут» отдельной короткой (< 4 слов) последней строкой и не
+// считает текст оборванным. `str::split('\n')` видел бы один длинный кусок
+// без знака конца предложения и перевернул бы результат в `true`.
+#[test]
+fn line_separator_u2028_splits_lines_like_python_splitlines() {
+    let text = "Вводные слова тут достаточно длинные чтобы хватило слов.\u{2028}Коротко тут";
+    assert!(!is_truncated(text));
+    let st = structure_stats(text);
+    assert_eq!(st.paragraphs, 1);
+    assert!(!st.truncated_ending);
+}
