@@ -51,6 +51,8 @@ pub mod readiness;
 #[cfg(feature = "ru")]
 pub mod repeats;
 #[cfg(feature = "ru")]
+pub mod review;
+#[cfg(feature = "ru")]
 mod score;
 #[cfg(feature = "ru")]
 pub mod segment;
