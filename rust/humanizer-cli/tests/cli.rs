@@ -411,6 +411,70 @@ fn single_dash_flag_is_not_taken_for_a_file_name() {
     assert!(run_stdin("Стоит отметить, что план готов.").contains("Стоит отметить"));
 }
 
+#[test]
+fn error_messages_point_at_help() {
+    // Финальный разбор этапа 2, мелочь 4: голый запуск справку печатает, но
+    // после ошибки следующий шаг никто не угадывает. Проверяется на обеих
+    // ветках ошибок — разборе аргументов и отсутствующем файле.
+    assert!(
+        run_stderr(&["--diff"]).contains("humanizer --help"),
+        "{}",
+        run_stderr(&["--diff"])
+    );
+    assert!(
+        run_stderr(&["fixtures/does-not-exist.txt"]).contains("humanizer --help"),
+        "{}",
+        run_stderr(&["fixtures/does-not-exist.txt"])
+    );
+}
+
+#[cfg(feature = "morphology")]
+#[test]
+fn truncated_fact_lock_exits_two_and_says_so() {
+    // Финальный разбор этапа 2, мелочь 4 триажа: цепочка
+    // `truncated → fail_facts → код 2 → строка ⚠` держалась только на
+    // чтении кода. Триггер — измеренный, не подогнанный: `HEDGE_RE` на
+    // ~270 КБ повторов «слово от слово » упирается в настоящий
+    // `MAX_BACKTRACKS` (`humanizer-core/tests/facts_extract.rs`,
+    // `hedge_re_backtrack_limit_is_signaled_not_swallowed`).
+    //
+    // Файл такого размера в фикстурах не лежит — он строится прогоном во
+    // временный каталог. Патологический текст стоит на стороне `--before`:
+    // полный разбор сканера идёт по стороне правки, и держать её мелкой
+    // дешевле, а флаг усечения складывается с ОБЕИХ сторон.
+    //
+    // Правка — префикс исходника, поэтому новых жёстких фактов в ней нет:
+    // `ok` остаётся истинным, и код 2 берётся ИМЕННО из усечения, а не из
+    // жёсткой грани. Это и делает тест доказательством сигнала.
+    let dir = std::env::temp_dir().join("humanizer-cli-truncated");
+    std::fs::create_dir_all(&dir).expect("не удалось завести временный каталог");
+    let before_path = dir.join("before.txt");
+    let after_path = dir.join("after.txt");
+    let mut before = String::from("Стэнфорд объявил: ");
+    for _ in 0..10_000 {
+        before.push_str("слово от слово ");
+    }
+    std::fs::write(&before_path, &before).expect("не удалось записать before");
+    std::fs::write(&after_path, "Стэнфорд объявил: слово от слово").expect("не записан after");
+
+    let before_arg = before_path.to_str().expect("путь не в UTF-8");
+    let after_arg = after_path.to_str().expect("путь не в UTF-8");
+
+    let out = run(&["--json", "--before", before_arg, after_arg]);
+    assert!(out.contains("\"ok\":true"), "{out}");
+    assert!(out.contains("\"unmeasured\":[\"facts\"]"), "{out}");
+    assert!(out.contains("предел возвратов"), "{out}");
+
+    let text = run(&["--before", before_arg, after_arg]);
+    assert!(
+        text.contains("⚠ факт-замок упёрся в предел возвратов"),
+        "{text}"
+    );
+
+    // Без `--strict`: код 2 здесь — только от усечения.
+    assert_eq!(run_status(&["--before", before_arg, after_arg]), 2);
+}
+
 #[cfg(feature = "morphology")]
 #[test]
 fn review_spans_in_json_match_python_field_for_field() {
