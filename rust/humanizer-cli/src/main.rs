@@ -2,7 +2,9 @@
 //!
 //! Аргументы и exit-коды повторяют `skills/humanizer-ru/scripts/scan.py`:
 //! `source` (файл или `-` для stdin), `--json`, `--strict`,
-//! `--genre <marketing|academic|legal|fiction|news>`. `--before` НЕ
+//! `--genre <marketing|academic|legal|fiction|news>`, плюс `-h`/`--help` и
+//! `--version` — то, что `scan.py` получает от argparse бесплатно, а здесь
+//! пришлось написать руками (см. [`HELP`]). `--before` НЕ
 //! реализован в этой задаче — он приходит вместе с `facts.rs` на этапе 2
 //! (задача 10, глобальные ограничения брифа); если он когда-нибудь
 //! понадобится здесь раньше, добавлять его в этот файл нельзя без ревью
@@ -54,6 +56,47 @@ fn genre_from_str(s: &str) -> Result<Genre, String> {
         })
 }
 
+/// Справка `-h`/`--help`. Формулировки взяты из `ap.add_argument(...)` в
+/// `scan.py:96-108` по смыслу, но написаны здесь руками, а не экспортированы
+/// генератором: тексты argparse живут в слое CLI (`scan.py`), а генератор
+/// печатает только то, что лежит в пакете `humanizer_metrics` — то же
+/// решение, что принято по длинной фразе о нерусском тексте (см.
+/// `rust/README.md`).
+const HELP: &str = "\
+Детерминированный сканер AI-маркеров (humanizer-ru).
+
+Использование:
+  humanizer <source> [--json] [--genre ЖАНР]
+  humanizer --help | --version
+
+Аргументы:
+  <source>          файл с текстом или '-' для stdin
+
+Параметры:
+  --json            вывод в JSON (состав полей — как у scan.py --json)
+  --genre ЖАНР      жанр текста: снимает маркеры, законные для регистра
+                    (academic, legal, fiction, news). Допустимы: marketing,
+                    academic, legal, fiction, news. По умолчанию marketing —
+                    строгий режим, под него откалиброваны пороги
+  --strict          в scan.py это модификатор --before: «вернуть 2 при любом
+                    статусе review_required». --before в этой версии НЕ
+                    реализован, поэтому --strict здесь всегда ошибка
+                    использования (код 2), как и в Python без --before
+  -h, --help        показать эту справку и выйти
+  --version         показать версию и выйти
+
+Коды возврата:
+  0  хард-банов нет (или пустой текст, справка, версия)
+  1  найдены хард-баны
+  2  ошибка использования или чтения файла
+
+Текстовый отчёт (без --json) беднее питоновского: в нём нет четырёх готовых
+прозаических вердиктов scan.py (ритм, маркеры, номинальность, структура) —
+это функции представления Python, в переносимый интерфейс они не входят.
+Все числа, по которым эти вердикты считаются, отдаёт --json. Подробности:
+rust/README.md.
+";
+
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut json = false;
     let mut genre = Genre::Marketing;
@@ -78,7 +121,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             _ if arg.starts_with("--genre=") => {
                 genre = genre_from_str(&arg["--genre=".len()..])?;
             }
-            _ if arg.starts_with("--") => {
+            // Любой аргумент с ведущим дефисом, кроме ровно `-` (stdin), —
+            // флаг, а не имя файла. До правки односимвольные флаги (`-h`,
+            // `-x`) проваливались в позиционный аргумент и выдавали «файл не
+            // найден: -h» (ревью задачи 10, Minor; добавление контроллера к
+            // волне правок ветки).
+            _ if arg.starts_with('-') && arg != "-" => {
                 return Err(format!("неизвестный аргумент: {arg}"));
             }
             _ if source.is_none() => source = Some(arg.to_string()),
@@ -299,6 +347,26 @@ fn report_json(report: &Report, text: &str) -> Json {
     if let Some(warning) = &report.warning {
         fields.push(("warning", Json::str(warning.clone())));
     }
+    // `unmeasured` поля в `ScanReport.as_dict()` нет и быть не может: у `re`
+    // нет предела возвратов, а морфология в Python есть всегда. Но CLI —
+    // единственный интерфейс агента-скилла, и дизайн требует, чтобы ЛЮБОЕ
+    // расхождение доходило до него либо через CI, либо через `unmeasured`
+    // (ревью ветки, Minor 2). Печатается по тому же правилу, что и
+    // `warning` — только непустым: на корпусе и сборке по умолчанию список
+    // пуст, поэтому проверка «лишних ключей» в
+    // `scripts/test_rust_parity.py:_compare_cli` остаётся зелёной.
+    if !report.unmeasured.is_empty() {
+        fields.push((
+            "unmeasured",
+            Json::Arr(
+                report
+                    .unmeasured
+                    .iter()
+                    .map(|u| Json::str(u.clone()))
+                    .collect(),
+            ),
+        ));
+    }
     Json::Obj(fields)
 }
 
@@ -449,6 +517,19 @@ fn print_text_report(report: &Report, text: &str, source: &str) {
 
 fn run() -> Result<ExitCode, String> {
     let argv: Vec<String> = env::args().skip(1).collect();
+    // Справка и версия — успешный сценарий: stdout и код 0, как у argparse
+    // (справка в stderr с кодом 2 — это не справка). Проверяются до разбора
+    // остальных аргументов и в любой позиции, тоже как у argparse. Пустой
+    // запуск печатает ту же справку вместо «[ошибка] не указан source»:
+    // программу приятно запускать вслепую.
+    if argv.is_empty() || argv.iter().any(|a| a == "-h" || a == "--help") {
+        print!("{HELP}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if argv.iter().any(|a| a == "--version") {
+        println!("humanizer {}", env!("CARGO_PKG_VERSION"));
+        return Ok(ExitCode::SUCCESS);
+    }
     let args = parse_args(&argv)?;
     let text = read_source(&args.source)?;
 

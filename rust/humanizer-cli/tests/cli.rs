@@ -216,3 +216,54 @@ fn text_report_exits_zero_for_clean_text() {
     assert_eq!(run_status(&["fixtures/clean.txt"]), 0);
     assert_ne!(run_status(&["fixtures/slop.txt"]), 0);
 }
+
+// --- Справка и версия (добавление контроллера к волне правок ветки) --------
+//
+// Главное здесь — не только текст, но и ПОТОК с КОДОМ: справка в stderr с
+// кодом 2 — это не справка, а сообщение об ошибке. Поэтому каждый тест
+// проверяет stdout, пустоту stderr и код возврата.
+
+#[test]
+fn help_goes_to_stdout_with_zero() {
+    for flag in ["--help", "-h"] {
+        let out = run(&[flag]);
+        assert!(out.contains("Использование:"), "{flag}: {out}");
+        assert!(out.contains("--genre"), "{flag}: {out}");
+        assert!(out.contains("marketing"), "{flag}: {out}");
+        assert!(out.contains("--strict"), "{flag}: {out}");
+        assert!(out.contains("rust/README.md"), "{flag}: {out}");
+        assert_eq!(run_stderr(&[flag]), "", "справка не должна идти в stderr");
+        assert_eq!(run_status(&[flag]), 0, "{flag}: справка — успех, не ошибка");
+    }
+}
+
+#[test]
+fn version_goes_to_stdout_with_zero() {
+    let out = run(&["--version"]);
+    assert_eq!(
+        out.trim(),
+        format!("humanizer {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(run_stderr(&["--version"]), "");
+    assert_eq!(run_status(&["--version"]), 0);
+}
+
+#[test]
+fn bare_run_prints_help_instead_of_an_error() {
+    let out = run(&[]);
+    assert!(out.contains("Использование:"), "{out}");
+    assert_eq!(run_stderr(&[]), "", "пустой запуск — не ошибка");
+    assert_eq!(run_status(&[]), 0);
+}
+
+#[test]
+fn single_dash_flag_is_not_taken_for_a_file_name() {
+    // До правки `-x` проваливался в позиционный аргумент и давал
+    // «файл не найден: -x».
+    let err = run_stderr(&["-x"]);
+    assert!(err.contains("неизвестный аргумент: -x"), "{err}");
+    assert_eq!(run_status(&["-x"]), 2);
+    assert_eq!(run(&["-x"]), "", "ошибка не печатается в stdout");
+    // А ровно `-` по-прежнему stdin, а не флаг.
+    assert!(run_stdin("Стоит отметить, что план готов.").contains("Стоит отметить"));
+}
