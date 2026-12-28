@@ -164,9 +164,18 @@ fn json_output_matches_python_field_set() {
 }
 
 #[test]
-fn strict_mode_exits_nonzero_on_hard_bans() {
-    assert_ne!(run_status(&["--strict", "fixtures/slop.txt"]), 0);
-    assert_eq!(run_status(&["--strict", "fixtures/clean.txt"]), 0);
+fn strict_without_before_is_rejected() {
+    // `scan.py:111-112`: `--strict` — модификатор `--before`, с хард-банами
+    // не связан вовсе; без `--before` (которого в этой задаче нет) это
+    // безусловная ошибка использования, код 2 — как `ap.error` в Python
+    // (ревью задачи 10, Important 1: более ранняя версия этого теста
+    // кодировала выдуманную, fail-open семантику «--strict валит хард-баны»).
+    let err = run_stderr(&["--strict", "fixtures/clean.txt"]);
+    assert!(err.contains("--strict требует --before"), "{err}");
+    assert_eq!(run_status(&["--strict", "fixtures/clean.txt"]), 2);
+    // Сообщение и код те же, даже если текст грязный — ошибка использования
+    // возникает до любого сканирования, содержимое файла её не меняет.
+    assert_eq!(run_status(&["--strict", "fixtures/slop.txt"]), 2);
 }
 
 #[test]

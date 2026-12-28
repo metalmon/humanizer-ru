@@ -11,13 +11,15 @@
 //! Разбор аргументов и JSON — руками: зависимостей задача 10 не добавляет,
 //! а набор флагов маленький и фиксированный.
 //!
-//! `--strict` в `scan.py` переопределяет только то, что проверяет
-//! `--before` (`ap.error("--strict требует --before")` без него). Раз
-//! `--before` здесь не реализован, `--strict` принимается как флаг (вперёд
-//! на этап 2), но сейчас ничего не меняет: exit-код и так ненулевой при
-//! непустых хард-банах — это ПОСЛЕДНЯЯ строка `scan.py:main()`
-//! (`return 1 if bans else 0`), которая срабатывает независимо от
-//! `--strict`, когда `--before` нет. См. task-10-report.md.
+//! `--strict` в `scan.py:111-112` существует ТОЛЬКО как модификатор
+//! `--before` (`if args.strict and not args.before: ap.error("--strict
+//! требует --before")`) — с хард-банами он не связан вовсе, это было
+//! неверно описано в более ранней версии этого файла (ревью задачи 10,
+//! Important 1: прежняя версия завязывала exit-код на хард-баны под видом
+//! `--strict`, что разошлось с авторитетом и само по себе было
+//! fail-open — усечённый на пределе возвратов регекса прогон рапортовал бы
+//! «чисто»). Раз `--before` здесь не реализован, `--strict` без него ВСЕГДА
+//! ошибка использования, как и в Python — см. [`parse_args`].
 
 mod json;
 
@@ -34,8 +36,6 @@ use json::Json;
 struct Args {
     source: String,
     json: bool,
-    #[allow(dead_code)] // принимается ради совместимости со scan.py, см. doc-комментарий модуля.
-    strict: bool,
     genre: Genre,
 }
 
@@ -56,7 +56,6 @@ fn genre_from_str(s: &str) -> Result<Genre, String> {
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut json = false;
-    let mut strict = false;
     let mut genre = Genre::Marketing;
     let mut source: Option<String> = None;
     let mut i = 0;
@@ -64,7 +63,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         let arg = argv[i].as_str();
         match arg {
             "--json" => json = true,
-            "--strict" => strict = true,
+            // `scan.py:111-112`: `--strict` без `--before` — ошибка
+            // использования, безусловно (`ap.error`, код 2). `--before` в
+            // этой задаче не реализован (этап 2, `facts.rs`), поэтому
+            // `--strict` здесь ВСЕГДА ошибка — см. doc-комментарий модуля.
+            "--strict" => return Err("--strict требует --before".to_string()),
             "--genre" => {
                 i += 1;
                 let val = argv
@@ -87,7 +90,6 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     Ok(Args {
         source,
         json,
-        strict,
         genre,
     })
 }
@@ -472,8 +474,9 @@ fn run() -> Result<ExitCode, String> {
     }
 
     // `scan.py:main()`, последняя строка: `return 1 if bans else 0` — тот же
-    // код, что и в тексте, что и в JSON-ветке, безусловно (см.
-    // doc-комментарий модуля про `--strict`).
+    // код и в тексте, и в JSON-ветке, безусловно и без участия `--strict`
+    // (которого в этой точке уже не бывает: `parse_args` возвращает ошибку
+    // раньше, см. doc-комментарий модуля).
     Ok(if has_hard_bans {
         ExitCode::from(1)
     } else {
