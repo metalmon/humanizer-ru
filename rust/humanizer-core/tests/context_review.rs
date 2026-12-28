@@ -72,3 +72,54 @@ fn equivalent_rewording_is_not_a_change() {
     assert!(hits.is_empty(), "{hits:?}");
     assert_eq!(equivalent, std::collections::HashSet::from([17]));
 }
+
+#[test]
+fn status_spans_come_in_text_order_not_hash_order() {
+    // Финальный разбор этапа 2, Critical 1: `_statuses` в Python — `dict`,
+    // то есть порядок вставки (позиционный, из `finditer`); обход
+    // `HashMap` в Rust засеян случайно на каждый процесс, и при двух и
+    // более строках статуса порядок спанов менялся от запуска к запуску.
+    //
+    // Пять квалифицирующихся строк выбраны нарочно: при возврате к
+    // `HashMap`-итерации этот тест проходил бы по случайности лишь в
+    // одном прогоне из 120 (5!), то есть красное — не «моргнуло».
+    //
+    // Значения сняты живым Python (`diff_facts(before, after)`,
+    // `review_spans`): кодоточечные начала 0/18/35/97/115 переведены в
+    // байты той же строки.
+    let rows = [
+        "заказ отправлен",
+        "платёж оплачен",
+        "акт принят",
+        "договор подписан",
+        "пропуск выдан",
+        "отчёт готов",
+        "заявка одобрена",
+        "товар получен",
+    ];
+    let body = |mark: &str| {
+        let mut text = String::new();
+        for row in rows {
+            text.push_str(mark);
+            text.push(' ');
+            text.push_str(row);
+            text.push('\n');
+        }
+        text.push_str("✅ груз доставлен");
+        text
+    };
+    let (before, after) = (body("❌"), body("✅"));
+
+    let (hits, _) = changes(&before, &after);
+    let spans: Vec<(usize, usize)> = hits.iter().map(|h| (h.span.start, h.span.end)).collect();
+    assert!(hits.iter().all(|h| h.kind == "статус"), "{hits:?}");
+    assert_eq!(
+        spans,
+        vec![(0, 33), (34, 65), (66, 89), (182, 215), (216, 245)],
+        "спаны «статус» обязаны идти по позиции в тексте: {hits:?}"
+    );
+    // Сторона у контекстных видов фиксирована и доезжает до потребителя
+    // (финальный разбор этапа 2, Important 1): все пять срезаны из
+    // исходника.
+    assert!(hits.iter().all(|h| h.side == 0), "{hits:?}");
+}

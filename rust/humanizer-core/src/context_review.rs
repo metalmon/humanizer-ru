@@ -92,20 +92,22 @@ use crate::markers::{Span, MAX_BACKTRACKS};
 
 /// Одно расхождение условия между версиями текста — `context_review.py`
 /// возвращает для него словарь (`kind`/`side`/`start`/`end`/`text`/
-/// `before`/`after`); здесь только то, что нужно хосту для подсказки
-/// редактору: вид условия, фрагмент исходного текста и его байтовый спан.
-/// `side`/`before`/`after` Python не переносятся — ни один из семи видов
-/// (`MESSAGES` в `rules.rs`) не нуждается в них для форматирования
-/// сообщения (`describe_review` берёт готовый `text`), а то, из какой
-/// версии взят фрагмент, фиксировано самим `kind` (как и в Python: каждый
-/// вызов `add()` в `context_changes` передаёт свою сторону явно, а не
-/// получает её откуда-то ещё).
+/// `before`/`after`).
+///
+/// `side` здесь — та же сторона, что у Python (`0` — исходник, `1` —
+/// правка): `add()` в `context_changes` получает её явно у каждого вызова,
+/// и [`crate::review::review_spans`] раскрывает её в питоновские
+/// `before: 1 - side`, `after: side` (`context_review.py:110-112`).
+/// Производные `before`/`after` тут не хранятся: одно поле вместо двух,
+/// выводимых из него арифметикой.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ContextChange {
     pub kind: String,
     pub text: String,
     pub span: Span,
+    /// `0` — фрагмент срезан из исходника, `1` — из правки.
+    pub side: usize,
 }
 
 /// Паника для паттернов без lookaround/обратных ссылок (все, кроме
@@ -172,8 +174,15 @@ fn price_captures(body: &str) -> Option<Captures<'_, str>> {
 /// Python-идиома `m[1] or m[2]`, которой разом покрыты и паттерны с одной
 /// группой (`группа 2` там структурно не существует и не достигается), и
 /// паттерны с двумя (альтернатива определяет, какая из них участвовала).
+///
+/// `or` в Python ложен и на ПУСТОЙ захваченной строке, не только на
+/// `None` — отсюда `filter`: без него группа 1, совпавшая с пустой
+/// строкой, увела бы ответ от группы 2 (финальный разбор этапа 2, мелочь
+/// 1; сегодняшние 14 паттернов такого совпадения не допускают, поэтому
+/// теста на это нет — он проверял бы несуществующий вход).
 fn group1_or_2<'t>(caps: &Captures<'t, str>) -> &'t str {
     caps.get(1)
+        .filter(|m| !m.as_str().is_empty())
         .or_else(|| caps.get(2))
         .map(|m| m.as_str())
         .unwrap_or("")
@@ -442,6 +451,7 @@ fn push_change(
             start: text_start,
             end: text_end,
         },
+        side,
     });
 }
 
@@ -491,8 +501,18 @@ pub fn context_changes(
 
     if before.contains('❌') && before.contains('✅') {
         let targets = statuses(after);
-        for (key, m) in statuses(before) {
-            let Some(m) = m else { continue };
+        // Порядок — позиционный, как у Python (`_statuses` наполняется из
+        // `finditer`, и `dict` отдаёт ключи в порядке вставки). Итерация
+        // по `HashMap` давала бы разный порядок спанов «статус» от запуска
+        // к запуску при двух и более строках статуса (финальный разбор
+        // этапа 2, Critical 1); `targets` остаётся картой — он только для
+        // поиска по ключу.
+        let mut rows: Vec<((String, String), StatusMatch)> = statuses(before)
+            .into_iter()
+            .filter_map(|(key, m)| m.map(|m| (key, m)))
+            .collect();
+        rows.sort_by_key(|(_, m)| m.emoji_start);
+        for (key, m) in rows {
             if m.emoji.as_deref() != Some("❌") || m.negation.is_some() {
                 continue;
             }

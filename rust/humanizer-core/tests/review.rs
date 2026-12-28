@@ -136,4 +136,28 @@ fn contextual_change_uses_its_own_message() {
         describe_review(&hits[0]),
         "Проверьте, сохранилось ли предложение бесплатной услуги из исходника «Доставка бесплатно»."
     );
+    // Финальный разбор этапа 2, Important 1: `before`/`after` у контекстных
+    // видов — питоновские `1 - side`/`side`, не нули. Сверено живым Python:
+    // `{"kind":"бесплатная услуга","side":"before",…,"before":1,"after":0}`.
+    assert_eq!((hits[0].before, hits[0].after), (1, 0), "{hits:?}");
+}
+
+#[test]
+fn contextual_change_from_the_revision_reports_the_revision_side() {
+    // Вторая половина Important 1: единственный контекстный вид, который
+    // Python берёт из ПРАВКИ («изменение состояния», `add(…, 1, …)` в
+    // `context_review.py:153`), обязан дать `before: 0, after: 1` — иначе
+    // потребитель переведёт его позиции по исходнику. Значения сняты живым
+    // Python: `{"side":"after","start":0,"end":22,…,"before":0,"after":1}`,
+    // кодоточечный конец 22 — это байт 42 правки.
+    let ReviewScan {
+        spans: hits,
+        truncated,
+    } = review_spans("Сервис является бесплатным.", "Сервис стал бесплатным.");
+    assert!(!truncated);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].kind, "изменение состояния");
+    assert_eq!(hits[0].text, "Сервис стал бесплатным");
+    assert_eq!(hits[0].span, Span { start: 0, end: 42 });
+    assert_eq!((hits[0].before, hits[0].after), (0, 1), "{hits:?}");
 }
