@@ -22,7 +22,7 @@
 //! `find_iter` вместо отсутствующего в крейте метода `split`).
 //!
 //! `count_title_case_headings`, `is_truncated` и подсчёт строк-пунктов списка
-//! в `structure_stats` режут текст на строки через [`split_python_lines`] —
+//! в `structure_stats` режут текст на строки через `split_python_lines` —
 //! порт `str.splitlines()` Python, а не `str::split('\n')`: Python считает
 //! границей строки не только `\n`, но и `\r`, `\r\n` (ОДНОЙ границей, не
 //! двумя), `\v` (`\x0b`), `\f` (`\x0c`), `\x1c`, `\x1d`, `\x1e`, NEL (`\u{85}`),
@@ -39,7 +39,7 @@
 //! `splitlines()`, так что `markdown.rs`'s `split('\n')` уже верен.
 //!
 //! Абзацы режутся отдельно, по `\n\s*\n` (`re.split` в Python, см.
-//! [`split_blank_lines`]) — это именно буквальный `\n`, Python тоже не зовёт
+//! `split_blank_lines`) — это именно буквальный `\n`, Python тоже не зовёт
 //! тут `splitlines()`, так что `split_python_lines` сюда не подставляется.
 
 use std::sync::LazyLock;
