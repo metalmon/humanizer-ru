@@ -421,6 +421,12 @@ def build_rust() -> dict:
         "soft_quantities": sorted(facts.SOFT_QUANTITIES),
         "hard_numerals": sorted(facts.HARD_NUMERALS),
         "claim_words": sorted(facts.CLAIM_WORDS),
+        # CLAIM_PHRASE_RE — именованная константа модуля (facts.py:138), как
+        # MONTH_RE и соседи ниже: структурных препятствий к экспорту нет,
+        # поэтому не переносится в Rust руками (ревью задачи 5 этапа 2,
+        # Critical/Important — в отличие от анонимного литерала внутри
+        # facts.py:_sentence_starts, у которого имени нет вовсе).
+        "claim_phrase_re": rust_pattern(facts.CLAIM_PHRASE_RE.pattern, pattern_flags(facts.CLAIM_PHRASE_RE)),
         # ALIASES — dict[str, tuple[str, ...]]: несколько алиасов на одно
         # каноническое имя (R4 ревью задачи 2) — не сводится к (&str, &str)
         # без потери всех алиасов, кроме первого.
@@ -430,10 +436,18 @@ def build_rust() -> dict:
         "unit_lemmas": sorted(facts.UNIT_LEMMAS),
         "month_re": rust_pattern(facts.MONTH_RE.pattern, pattern_flags(facts.MONTH_RE)),
         "url_re": rust_pattern(facts.URL_RE.pattern, pattern_flags(facts.URL_RE)),
+        # CODE_RE — именованная константа модуля (facts.py:61), как MONTH_RE
+        # рядом: тот же разбор, что у CLAIM_PHRASE_RE выше (ревью задачи 5
+        # этапа 2).
+        "code_re": rust_pattern(facts.CODE_RE.pattern, pattern_flags(facts.CODE_RE)),
         "number_re": rust_pattern(facts.NUMBER_RE.pattern, pattern_flags(facts.NUMBER_RE)),
         "unit_re": rust_pattern(facts.UNIT_RE.pattern, pattern_flags(facts.UNIT_RE)),
         "hedge_re": rust_pattern(facts.HEDGE_RE.pattern, pattern_flags(facts.HEDGE_RE)),
         "quote_re": rust_pattern(facts.QUOTE_RE.pattern, pattern_flags(facts.QUOTE_RE)),
+        # QUOTE_MIN_WORDS — int, не регекс (facts.py:316): тот же принцип
+        # «ни одного значения руками» — скаляр, а не только паттерны (ревью
+        # задачи 5 этапа 2).
+        "quote_min_words": facts.QUOTE_MIN_WORDS,
         "structure_re": [(k, rust_pattern(v.pattern, pattern_flags(v))) for k, v in facts.STRUCTURE_RE.items()],
         "emphasis_re": [(k, rust_pattern(v.pattern, pattern_flags(v))) for k, v in facts.EMPHASIS_RE.items()],
         "fence_re": rust_pattern(facts.FENCE_RE.pattern, pattern_flags(facts.FENCE_RE)),
@@ -614,9 +628,11 @@ def render_rust() -> str:
     str_list("CLAIM_WORDS", data["claim_words"])
     genre_table("ALIASES", data["aliases"])
     str_list("UNIT_LEMMAS", data["unit_lemmas"])
-    for name in ("month_re", "url_re", "number_re", "unit_re", "hedge_re", "quote_re",
+    lines.append(f"pub const CLAIM_PHRASE_RE: &str = {rust_str(data['claim_phrase_re'])};\n\n")
+    for name in ("month_re", "url_re", "code_re", "number_re", "unit_re", "hedge_re", "quote_re",
                  "fence_re", "line_lead_re", "part_re", "token_re"):
         lines.append(f"pub const {name.upper()}: &str = {rust_str(data[name])};\n\n")
+    lines.append(f"pub const QUOTE_MIN_WORDS: usize = {data['quote_min_words']};\n\n")
     pairs_str_str("STRUCTURE_RE", data["structure_re"])
     pairs_str_str("EMPHASIS_RE", data["emphasis_re"])
 

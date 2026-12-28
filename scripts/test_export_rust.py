@@ -117,11 +117,17 @@ def check_every_python_constant_is_exported() -> None:
 # Задача 2 этапа 2 (факт-замок, .superpowers/sdd/2026-12-28-humanizer-rust-facts/
 # task-2-brief.md): каждое имя из Interfaces брифа, кроме PROPER_TAGS — он
 # сверен и переиспользует structure.rs:97 руками, не из генератора (R1).
+#
+# CLAIM_PHRASE_RE/CODE_RE/QUOTE_MIN_WORDS добавлены ревью задачи 5 этапа 2
+# (Important): все три — именованные константы facts.py (строки 138/61/316),
+# структурных препятствий к экспорту не было, в отличие от анонимного
+# литерала внутри facts.py:_sentence_starts (тот остаётся перенесённым
+# руками в facts.rs — см. его doc-комментарий).
 FACTS_LOCK_NAMES = (
     "REVIEW_RULES", "PROBABILITY", "CONTEXT_PATTERNS", "CONTEXT_COMMANDS",
     "CONTEXT_MESSAGES", "TIME_PATTERN", "TIME_UNITS", "DAY_KIND",
-    "SOFT_QUANTITIES", "HARD_NUMERALS", "CLAIM_WORDS", "ALIASES", "UNIT_LEMMAS",
-    "MONTH_RE", "URL_RE", "NUMBER_RE", "UNIT_RE", "HEDGE_RE", "QUOTE_RE",
+    "SOFT_QUANTITIES", "HARD_NUMERALS", "CLAIM_WORDS", "CLAIM_PHRASE_RE", "ALIASES", "UNIT_LEMMAS",
+    "MONTH_RE", "URL_RE", "CODE_RE", "NUMBER_RE", "UNIT_RE", "HEDGE_RE", "QUOTE_RE", "QUOTE_MIN_WORDS",
     "STRUCTURE_RE", "EMPHASIS_RE", "FENCE_RE", "LINE_LEAD_RE", "PART_RE", "TOKEN_RE",
 )
 
@@ -187,8 +193,8 @@ def check_facts_lock_patterns_carry_source_flags() -> None:
         check(ok, f"{label}: rules.rs несёт {got[:12]!r}, а Python — "
                   f"флаги {flags or '(нет)'}")
 
-    for name in ("MONTH_RE", "URL_RE", "NUMBER_RE", "UNIT_RE", "HEDGE_RE", "QUOTE_RE",
-                 "FENCE_RE", "LINE_LEAD_RE", "PART_RE", "TOKEN_RE"):
+    for name in ("MONTH_RE", "URL_RE", "CODE_RE", "NUMBER_RE", "UNIT_RE", "HEDGE_RE", "QUOTE_RE",
+                 "FENCE_RE", "LINE_LEAD_RE", "PART_RE", "TOKEN_RE", "CLAIM_PHRASE_RE"):
         expect(data[name.lower()], flags_of(getattr(facts_mod, name)), name)
     expect(data["time_pattern"], flags_of(facts_mod.TIME_RE), "TIME_RE")
 

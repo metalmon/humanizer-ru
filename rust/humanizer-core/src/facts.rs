@@ -23,47 +23,37 @@
 //!
 //! Мелкие количества («два», «половина», «вдвое») — мягкие факты: считаются
 //! в [`Facts::soft`], но не валят проверку (идиоматичны в русском). Кванторы
-//! утверждения («первый», «впервые») — в [`Facts::claims`]. Оговорки
-//! («обычно», «от 5000») — в [`Facts::hedges`]. Все три поля существуют
-//! здесь (интерфейс задачи), но их СРАВНЕНИЕ (что добавилось/пропало между
-//! двумя извлечениями) — задача 6, не эта.
+//! утверждения («первый», «впервые», плюс фразы «до сих пор»/«в мире»/«в
+//! России» из `CLAIM_PHRASE_RE`) — в [`Facts::claims`]. Оговорки («обычно»,
+//! «от 5000») — в [`Facts::hedges`]. Все три поля существуют здесь
+//! (интерфейс задачи), но их СРАВНЕНИЕ (что добавилось/пропало между двумя
+//! извлечениями) — задача 6, не эта.
 //!
-//! # Два непортированных места — находки, не подстановки
+//! # Непортированное место — находка, не подстановка
 //!
-//! 1. **`CLAIM_PHRASE_RE`** (`facts.py:138`, `\bдо сих пор\b|\bв мире\b|\bв
-//!    россии\b`) — именованная константа Python, но `scripts/export_web_rules.py`
-//!    не печатает её в `rules.rs` (сверено построчно со списком экспорта:
-//!    остальные 18 констант задачи там есть, этой — нет; вероятный пропуск
-//!    задачи 2, а не структурное препятствие — паттерн такой же простой, как
-//!    `MONTH_RE` рядом). Переносить его сюда вручную значило бы ровно то, что
-//!    запрещает бриф («ни одно значение из Python не пишется в Rust руками»):
-//!    структурной причины, почему это НЕЛЬЗЯ экспортировать, нет. Поэтому
-//!    [`extract_facts`] не детектирует кванторы-ФРАЗЫ «до сих пор»/«в мире»/
-//!    «в России» — только кванторы-СЛОВА из [`crate::lang::ru::rules::CLAIM_WORDS`]
-//!    («первый», «впервые», …). Нужен прогон генератора с добавленным ключом
-//!    `claim_phrase_re`, а не правка этого файла.
-//! 2. **Паттерн начала предложения** внутри `facts.py:_sentence_starts`
-//!    (`r"[.!?…:;—–][*_]*\s+[*_«\"„“(]*|[«\"„“(]|\n"`) — в отличие от (1), у
-//!    этого паттерна в Python НЕТ имени: он анонимный литерал внутри тела
-//!    функции, а не атрибут модуля (`facts.СТОЛБЕЦ`), поэтому
-//!    `export_web_rules.py` структурно не может его подхватить тем же
-//!    механизмом, что и остальные — ему нечего печатать по имени. Это та же
-//!    ситуация, что и у `crate::structure::PROPER_TAGS`/`STOPWORDS`
-//!    (`structure.rs:87-97`): не калиброванное значение, а кусок грамматики
-//!    разбора, который генератор не видит. Перенесён сюда вручную тем же
-//!    способом и с той же пометкой, что и они — см. `SENTENCE_BOUNDARY_RE`.
-//!    Без него детектор начала предложения видел бы только позицию 0 и
-//!    начала строк Markdown — любое начало предложения ПОСЛЕ первого в
-//!    абзаце осталось бы незамеченным, и известные словарю нарицательные с
-//!    заглавной посреди текста массово уходили бы в «имя:» — поэтому
-//!    перенос, а не пропуск, в отличие от (1).
+//! Паттерн начала предложения внутри `facts.py:_sentence_starts`
+//! (`r"[.!?…:;—–][*_]*\s+[*_«\"„“(]*|[«\"„“(]|\n"`) у Python НЕТ имени: он
+//! анонимный литерал внутри тела функции, а не атрибут модуля
+//! (`facts.СТОЛБЕЦ`), поэтому `scripts/export_web_rules.py` структурно не
+//! может его подхватить тем же механизмом, что и остальные — ему нечего
+//! печатать по имени. Та же ситуация, что у `crate::structure::PROPER_TAGS`/
+//! `STOPWORDS` (`structure.rs:87-97`): не калиброванное значение, а кусок
+//! грамматики разбора, который генератор не видит. Перенесён сюда вручную
+//! тем же способом и с той же пометкой, что и они — см. `SENTENCE_BOUNDARY_RE`.
+//!
+//! (Ревью задачи 5 этапа 2, Important: `CLAIM_PHRASE_RE`, `CODE_RE` и
+//! `QUOTE_MIN_WORDS` ранее тоже считались находками, но это было
+//! непоследовательно применённым правилом — все три суть ИМЕНОВАННЫЕ
+//! константы модуля `facts.py`, структурных препятствий к экспорту не было
+//! ни у одной. Все три теперь в `scripts/export_web_rules.py`/`rules.rs`,
+//! как и остальные 21 имя факт-замка.)
 //!
 //! # Байтовые позиции и две внутренние проекции текста
 //!
 //! Наружу (поле [`Facts::durations`]) смотрят байтовые смещения ТОГО ЖЕ
 //! `text`, что получил [`extract_facts`] — как и везде в крейте. Внутри
 //! функция считает по `body`: `text` с кодом (`CODE_RE`) и ссылками
-//! (`URL_RE`) заглушенными символом [`crate::markdown::GAP`] посимвольно (та
+//! (`URL_RE`) заглушенными символом `crate::markdown::GAP` посимвольно (та
 //! же идея, что `mask_foreign`, — число СИМВОЛОВ сохраняется, число байт —
 //! нет, `GAP` занимает 2 байта в UTF-8). Сопоставления [`numeric_facts`]
 //! возвращает в координатах `body`; [`extract_facts`] переводит их позиции в
@@ -76,50 +66,47 @@
 //! (`facts.py:261`); у совпадений `HEDGE_RE` наружу идёт текст, а не позиция,
 //! поэтому вторая таблица не нужна.
 //!
-//! # Предел возвратов: один паттерн объявлен паникой, не усечением
+//! `numeric_facts` сама по себе работает в координатах СВОЕГО аргумента
+//! `text` — перевод координат делает только [`extract_facts`], вызывающая
+//! её на собственном `body`.
 //!
-//! Все регексы собраны через `RegexBuilder` с общим
-//! `crate::markers::MAX_BACKTRACKS` (как и везде в крейте). Разбор по
-//! паттернам (вручную, по тексту каждого — тот же метод, что в
-//! `context_review.rs`):
+//! # Предел возвратов: четвёртый `*Scan` в проекте
+//!
+//! Все регексы собраны через `RegexBuilder` с общим `crate::markers::MAX_BACKTRACKS`
+//! (как и везде в крейте). Разбор по паттернам (вручную, по тексту каждого —
+//! тот же метод, что в `context_review.rs`):
 //!
 //! - без lookaround/обратных ссылок (`CODE_RE`, `MONTH_RE`, `URL_RE`,
-//!   `QUOTE_RE`, все 4 `STRUCTURE_RE`, `EMPHASIS_RE["жирный"]`, `FENCE_RE`,
-//!   `LINE_LEAD_RE`, `TOKEN_RE`, `SENTENCE_BOUNDARY_RE`) — `fancy-regex`
-//!   делегирует их линейному движку `regex`, у которого `Err` при поиске не
-//!   бывает вовсе; утверждается `.expect(LINEAR_ENGINE_ONLY)`, как в
-//!   `structure.rs`/`context_review.rs`. Для `FENCE_RE` (Review Focus 5
-//!   плана: длинная пара, `DOTALL`) это проверено и измерено отдельно —
-//!   см. ниже;
-//! - с lookaround (`NUMBER_RE`, `UNIT_RE`, `HEDGE_RE`, `TIME_PATTERN`,
-//!   `EMPHASIS_RE["курсив"]`) — измерено ЭМПИРИЧЕСКИ (не только по виду
-//!   паттерна: у `fancy-regex` 0.22 lookbehind всегда «тяжёлый» для
-//!   собственного движка, а lookahead с фиксированной шириной класса символов
-//!   иногда делегируется линейному всё равно — см. `price`/`price_captures`
-//!   в `context_review.rs` про ту же развилку), что `Err` на патологическом
-//!   входе достижим у всех пяти (патологика — временный пробник,
-//!   `rust/humanizer-core/tests/_tmp_fence_probe.rs`, удалён после измерения,
-//!   не часть поставки). Интерфейс задачи у [`extract_facts`]/[`numeric_facts`]/
-//!   [`markup_counts`] — без поля `truncated` (в отличие от `MarkerScan`/
-//!   `ReadinessScan`/`ReviewScan`, не часть контракта этой задачи), поэтому
-//!   здесь используется ВТОРАЯ из двух форм, явно допущенных брифом для
-//!   Review Focus 5 («объявленный предел И громкая ошибка» — не усечение, а
-//!   паника с названным пределом и длиной входа, как `price_captures`).
-//!   Реалистичный текст эту панику не достигает (`MAX_BACKTRACKS` =
-//!   1_000_000 откалиброван на ~200 КБ патологического текста в
-//!   `markers.rs`); входа, который его исчерпывает, в тестах этой задачи
-//!   нет — только у искусственно сконструированных (сотни КБ однотипной
-//!   патологии) из пробника.
+//!   `CLAIM_PHRASE_RE`, `QUOTE_RE`, все 4 `STRUCTURE_RE`,
+//!   `EMPHASIS_RE["жирный"]`, `FENCE_RE`, `LINE_LEAD_RE`, `TOKEN_RE`,
+//!   `SENTENCE_BOUNDARY_RE`) — `fancy-regex` делегирует их линейному движку
+//!   `regex`, у которого `Err` при поиске не бывает вовсе; утверждается
+//!   `.expect(LINEAR_ENGINE_ONLY)`, как в `structure.rs`/`context_review.rs`.
+//!   Измерено отдельно для `FENCE_RE` (Review Focus 5 плана: длинная пара,
+//!   `DOTALL`) — `Err` на нём НЕ достижим ни на одной паре (даже при
+//!   `backtrack_limit = 1`, текст ~2 МБ, единственная незакрытая пара) —
+//!   паттерн без lookaround, у `regex`, которому его делегирует
+//!   `fancy-regex`, предела возвратов как категории вообще нет;
+//! - с lookaround (`NUMBER_RE` — лукбихайнд; `UNIT_RE`/`TIME_PATTERN` —
+//!   лукахед; `HEDGE_RE`, `EMPHASIS_RE["курсив"]` — оба) — `Err`
+//!   ДОСТИЖИМ на реалистично малом входе: измерено, что уже ~135 КБ текста
+//!   («слово от слово » тысячи раз) упирает `HEDGE_RE` в настоящий
+//!   `MAX_BACKTRACKS = 1_000_000` (не только в патологике — ни один из этих
+//!   паттернов не предполагает структурной гарантии линейности в духе
+//!   `context_review::price`, у которого длина входа ограничена отдельно,
+//!   до 400 кодовых точек). Все три публичные точки входа этого модуля
+//!   могут дойти до такого паттерна на тексте хоста.
 //!
-//! `FENCE_RE` (единственный пункт Review Focus этой задачи) — ЭМПИРИЧЕСКИ
-//! измерено (тем же пробником), что `Err` на нём НЕ достижим ни на одной
-//! паре (даже при `backtrack_limit = 1`, текст ~2 МБ, единственная пара без
-//! закрытия вообще): паттерн без lookaround — у `regex`, которому его
-//! делегирует `fancy-regex`, нет backtracking-а и предела возвратов как
-//! категории вообще. Тест `long_text_with_many_fences_finishes_loudly_or_in_time`
-//! (`tests/facts_extract.rs`) держит именно это: длинная одиночная пара и
-//! много пар сразу укладываются в разумное время и дают верный счёт, а не
-//! зависают и не ошибаются тихо.
+//! Поэтому у `FactsScan`/`NumericFactsScan`/`MarkupCountsScan` есть поле
+//! `truncated: bool` — ЧЕТВЁРТЫЙ случай одной и той же формы в проекте,
+//! после `markers::MarkerScan`, `readiness::ReadinessScan` и
+//! `review::ReviewScan`: именованная структура вместо кортежа (`.1` на
+//! стыке с будущим потребителем — источник молчаливо забытых флагов, как
+//! и у трёх предшественников), `Err` на лукэраунд-паттерне не паникует и не
+//! теряет уже найденное — поиск останавливается на нём, `truncated`
+//! поднимается в `true`, и вызывающий (в конце концов — задача 9, тот же
+//! общий свод, что и у `MarkerScan`/`ReadinessScan`/`ReviewScan`) обязан
+//! прокинуть этот флаг дальше, а не читать только первое поле структуры.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -127,9 +114,9 @@ use std::sync::LazyLock;
 use fancy_regex::{Captures, Match, Regex, RegexInput};
 
 use crate::lang::ru::rules::{
-    CLAIM_WORDS, DAY_KIND, EMPHASIS_RE, FENCE_RE, HARD_NUMERALS, HEDGE_RE, LINE_LEAD_RE, MONTH_RE,
-    NUMBER_RE, QUOTE_RE, SOFT_QUANTITIES, STRUCTURE_RE, TIME_PATTERN, TIME_UNITS, TOKEN_RE,
-    UNIT_RE, URL_RE,
+    CLAIM_PHRASE_RE, CLAIM_WORDS, CODE_RE, DAY_KIND, EMPHASIS_RE, FENCE_RE, HARD_NUMERALS,
+    HEDGE_RE, LINE_LEAD_RE, MONTH_RE, NUMBER_RE, QUOTE_MIN_WORDS, QUOTE_RE, SOFT_QUANTITIES,
+    STRUCTURE_RE, TIME_PATTERN, TIME_UNITS, TOKEN_RE, UNIT_RE, URL_RE,
 };
 use crate::markdown::{char_byte_offsets, mask_foreign, GAP};
 use crate::markers::MAX_BACKTRACKS;
@@ -146,22 +133,15 @@ const LINEAR_ENGINE_ONLY: &str = "паттерн обязан быть без lo
      поиска здесь — нарушенный инвариант модуля facts, а не усечение \
      (markers::MAX_BACKTRACKS не исчерпан)";
 
-/// Инлайн-код в бэктиках — `facts.py:CODE_RE`, `` r"`([^`\n]+)`" ``. Не
-/// генератор задачи 2: однострочный буквальный паттерн без калибровки,
-/// заведение его в `rules.rs` добавило бы девятнадцатую строку экспорта
-/// ради одного литерала, который никогда не изменится независимо от
-/// Python-эталона.
-const CODE_RE: &str = r"`([^`\n]+)`";
-
 /// Начало предложения — анонимный литерал `facts.py:_sentence_starts`. Не
 /// переносится из `rules.rs`: там его нет и не может быть (см. doc-комментарий
-/// модуля, находка 2) — перенесён вручную тем же способом, что
-/// [`crate::structure::PROPER_TAGS`]/`STOPWORDS`.
+/// модуля) — перенесён вручную тем же способом, что
+/// `crate::structure::PROPER_TAGS`/`STOPWORDS`.
 const SENTENCE_BOUNDARY_RE: &str = r#"[.!?…:;—–][*_]*\s+[*_«"„“(]*|[«"„“(]|\n"#;
 
 fn compile(pattern: &str) -> Regex {
     // Паттерны приходят из сгенерированного rules.rs (задача 2) или вручную
-    // перенесённых литералов этого модуля (см. doc-комментарий) — ошибка
+    // перенесённого литерала этого модуля (см. doc-комментарий) — ошибка
     // компиляции здесь баг генератора/модуля, а не вход хоста, поэтому
     // паника на старте процесса уместна (как в markers.rs/readiness.rs).
     fancy_regex::RegexBuilder::new(pattern)
@@ -180,6 +160,7 @@ fn compile_pair(table: &'static [(&'static str, &'static str)]) -> Vec<(&'static
 static CODE_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(CODE_RE));
 static MONTH_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(MONTH_RE));
 static URL_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(URL_RE));
+static CLAIM_PHRASE_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(CLAIM_PHRASE_RE));
 static HEDGE_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(HEDGE_RE));
 static NUMBER_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(NUMBER_RE));
 static UNIT_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(UNIT_RE));
@@ -207,6 +188,7 @@ static DAY_KIND_REGEXES: LazyLock<Vec<(&'static str, Regex)>> =
 /// здесь по интерфейсу задачи; их сравнение между двумя извлечениями —
 /// задача 6, не эта.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Facts {
     /// "число:13", "имя:стэнфорд", "ссылка:…", "код:…", "месяц:…", "число словами:…".
     pub hard: HashSet<String>,
@@ -214,14 +196,52 @@ pub struct Facts {
     pub soft: HashSet<String>,
     /// Все слова текста в нормальной форме (для алиасов задачи 6).
     pub words: HashSet<String>,
-    /// "утверждение:первый" — только из [`CLAIM_WORDS`], без фразовых
-    /// кванторов (находка 1 в doc-комментарии модуля).
+    /// "утверждение:первый" (`CLAIM_WORDS`) и "утверждение:до сих пор"
+    /// (`CLAIM_PHRASE_RE`).
     pub claims: HashSet<String>,
     /// "оговорка:обычно", "оговорка:от".
     pub hedges: HashSet<String>,
     /// Ключ "величина:…" → байтовый диапазон в ТОМ ЖЕ `text`, что получил
     /// [`extract_facts`] (не в `body`, см. doc-комментарий модуля).
     pub durations: HashMap<String, (usize, usize)>,
+}
+
+/// Результат [`extract_facts`] — по образцу `markers::MarkerScan`/
+/// `readiness::ReadinessScan`/`review::ReviewScan` (см. doc-комментарий
+/// модуля, «Предел возвратов»): `truncated` — хотя бы один из лукэраунд-
+/// паттернов (`HEDGE_RE`, `NUMBER_RE`, `UNIT_RE`, `TIME_PATTERN`) упёрся в
+/// `MAX_BACKTRACKS` и не досмотрел `body`/`masked` до конца — тогда
+/// соответствующие множества/`durations` могут быть НЕДОСЧИТАНЫ
+/// относительно Python.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct FactsScan {
+    pub facts: Facts,
+    pub truncated: bool,
+}
+
+/// Результат [`numeric_facts`] — та же форма, что [`FactsScan`]. Возвращает
+/// ОБЕ карты значением (не выходной параметр в стиле C, как было раньше
+/// одно ревью назад): единственный вызывающий внутри крейта — [`extract_facts`],
+/// которая всё равно читает оба поля, а внешнему вызывающему заводить
+/// пустую карту заранее ради одной мутации незачем.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct NumericFactsScan {
+    pub facts: HashMap<String, String>,
+    /// Ключ "величина:…" → байтовый диапазон в ЭТОМ `text` (аргумент
+    /// [`numeric_facts`], не какая-то внешняя проекция).
+    pub durations: HashMap<String, (usize, usize)>,
+    pub truncated: bool,
+}
+
+/// Результат [`markup_counts`] — та же форма, что [`FactsScan`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct MarkupCountsScan {
+    pub structure: HashMap<String, usize>,
+    pub emphasis: HashMap<String, usize>,
+    pub truncated: bool,
 }
 
 /// Непересекающиеся совпадения `regex` в `text`, в порядке возрастания
@@ -245,48 +265,36 @@ fn captures_all_linear<'t>(regex: &Regex, text: &'t str) -> Vec<Captures<'t, str
 }
 
 /// То же самое, но для паттернов, у которых `Err` структурно ДОСТИЖИМ
-/// (лукэраунд, см. doc-комментарий модуля): на `Err` — громкая паника с
-/// названным пределом и длиной входа, вторая из двух форм, допущенных
-/// брифом для Review Focus 5 («объявленный предел И громкая ошибка»), а не
-/// тихий недосчёт. Интерфейс задачи не несёт `truncated`, поэтому усечение
-/// (как в `markers::find_all`) здесь недоступно как вариант.
-fn find_all_fallible<'t>(regex: &Regex, text: &'t str, pattern_name: &str) -> Vec<Match<'t>> {
+/// (лукэраунд, см. doc-комментарий модуля): на `Err` поиск останавливается
+/// на уже найденном, вторым элементом — честный флаг усечения (как
+/// `markers::find_all`/`review.rs::occurrences`), а не проглоченная ошибка
+/// и не паника.
+fn find_all_fallible<'t>(regex: &Regex, text: &'t str) -> (Vec<Match<'t>>, bool) {
     let mut spans = Vec::new();
     for m in regex.find_iter(text) {
         match m {
             Ok(m) => spans.push(m),
-            Err(e) => panic!(
-                "{pattern_name}: движок regex упёрся в предел возвратов \
-                 (MAX_BACKTRACKS={MAX_BACKTRACKS}) на входе длиной {} байт: {e}. \
-                 Интерфейс задачи не несёт признака усечения — результат не может быть \
-                 тихо неполным.",
-                text.len()
-            ),
+            Err(_) => return (spans, true),
         }
     }
-    spans
+    (spans, false)
 }
 
 /// Якорное совпадение `regex` РОВНО в позиции `pos` байта `text` — как
 /// `Pattern.match(text, pos)` в Python (не `search`: без сканирования
 /// вперёд). Полный `text` остаётся видим лукэраунду (в отличие от среза
-/// `&text[pos..]`, который обнулил бы контекст слева). `Err` здесь
-/// структурно достижим (`UNIT_RE`/`TIME_PATTERN` несут лукэраунд) — та же
-/// громкая паника, что и у [`find_all_fallible`].
+/// `&text[pos..]`, который обнулил бы контекст слева). Вторым элементом —
+/// тот же честный флаг усечения, что у [`find_all_fallible`].
 fn match_anchored<'t>(
     regex: &Regex,
     text: &'t str,
     pos: usize,
-    pattern_name: &str,
-) -> Option<Captures<'t, str>> {
+) -> (Option<Captures<'t, str>>, bool) {
     let input = RegexInput::new(text).from_pos(pos).anchored(true);
-    regex.captures_input(input).unwrap_or_else(|e| {
-        panic!(
-            "{pattern_name}: движок regex упёрся в предел возвратов \
-             (MAX_BACKTRACKS={MAX_BACKTRACKS}) на входе длиной {} байт, позиция {pos}: {e}",
-            text.len()
-        )
-    })
+    match regex.captures_input(input) {
+        Ok(caps) => (caps, false),
+        Err(_) => (None, true),
+    }
 }
 
 /// Полная метка (`&'static str`) среди `table` по уже найденному тексту
@@ -409,21 +417,18 @@ fn classify_unit(raw: &str) -> &'static str {
 }
 
 /// Числа, величины и длительности текста — `facts.py:numeric_facts`.
-/// Координаты (ключ → `(start,end)` в параметре `durations`) — байтовые смещения
-/// ЭТОГО `text`, как он дан (без скрытой проекции внутри — в отличие от
+/// Координаты (`NumericFactsScan::durations`) — байтовые смещения ЭТОГО
+/// `text`, как он дан (без скрытой проекции внутри — в отличие от
 /// [`extract_facts`], которая вызывает эту функцию уже на своём `body` и
 /// переводит координаты сама).
-///
-/// `durations` — выходной параметр (как Python: он МУТИРУЕТСЯ вызовом, а не
-/// читается): `Option<&HashMap<…>>` брифа — опечатка (из `&HashMap` нельзя
-/// писать), здесь `&mut`, единственный смысл, сохраняющий поведение Python
-/// (`durations[key] = (match.start(), end)`).
-pub fn numeric_facts(
-    text: &str,
-    mut durations: Option<&mut HashMap<String, (usize, usize)>>,
-) -> HashMap<String, String> {
+pub fn numeric_facts(text: &str) -> NumericFactsScan {
     let mut result = HashMap::new();
-    for number in find_all_fallible(&NUMBER_REGEX, text, "NUMBER_RE") {
+    let mut durations = HashMap::new();
+    let mut truncated = false;
+
+    let (numbers, trunc) = find_all_fallible(&NUMBER_REGEX, text);
+    truncated |= trunc;
+    for number in numbers {
         let raw = number.as_str();
         let value = normalize_number(raw);
         result.insert(format!("число:{value}"), raw.to_string());
@@ -431,7 +436,9 @@ pub fn numeric_facts(
         let mut end = number.end();
         let mut units: Vec<&'static str> = Vec::new();
         for _ in 0..2 {
-            let Some(caps) = match_anchored(&UNIT_REGEX, text, end, "UNIT_RE") else {
+            let (caps, trunc) = match_anchored(&UNIT_REGEX, text, end);
+            truncated |= trunc;
+            let Some(caps) = caps else {
                 break;
             };
             let whole = caps
@@ -451,7 +458,9 @@ pub fn numeric_facts(
         }
 
         let duration = if units.is_empty() {
-            match_anchored(&TIME_REGEX, text, end, "TIME_RE")
+            let (caps, trunc) = match_anchored(&TIME_REGEX, text, end);
+            truncated |= trunc;
+            caps
         } else {
             None
         };
@@ -473,18 +482,20 @@ pub fn numeric_facts(
             let key = format!("величина:{value} {}", units.join(" "));
             result.insert(key.clone(), text[number.start()..end].to_string());
             if duration.is_some() {
-                if let Some(map) = durations.as_deref_mut() {
-                    map.insert(key, (number.start(), end));
-                }
+                durations.insert(key, (number.start(), end));
             }
         }
     }
-    result
+    NumericFactsScan {
+        facts: result,
+        durations,
+        truncated,
+    }
 }
 
 /// Количества структуры/выделения — `facts.py:markup_counts`. Только счёт
 /// (`usize`), позиции хосту не нужны — как и в Python (`len(r.findall(...))`).
-pub fn markup_counts(text: &str) -> (HashMap<String, usize>, HashMap<String, usize>) {
+pub fn markup_counts(text: &str) -> MarkupCountsScan {
     let body = strip_fences(text);
     let structure = STRUCTURE_REGEXES
         .iter()
@@ -493,26 +504,26 @@ pub fn markup_counts(text: &str) -> (HashMap<String, usize>, HashMap<String, usi
     // EMPHASIS_RE["курсив"] несёт лукэраунд с обеих сторон (см.
     // doc-комментарий модуля) — единственная запись из шести регексов этой
     // функции, которой нужен fallible-путь; "жирный" без лукэраунда.
+    let mut truncated = false;
     let emphasis = EMPHASIS_REGEXES
         .iter()
         .map(|(name, re)| {
             let count = if *name == "курсив" {
-                find_all_fallible(re, &body, "EMPHASIS_RE[курсив]").len()
+                let (matches, trunc) = find_all_fallible(re, &body);
+                truncated |= trunc;
+                matches.len()
             } else {
                 find_all_linear(re, &body).len()
             };
             ((*name).to_string(), count)
         })
         .collect();
-    (structure, emphasis)
+    MarkupCountsScan {
+        structure,
+        emphasis,
+        truncated,
+    }
 }
-
-/// Цитаты от `QUOTE_MIN_WORDS` слов — `facts.py:_quotes`. Не часть
-/// интерфейса этой задачи (не в "Produces" брифа), но названа в шаге 3 как
-/// подготовка для задачи 6 (`diff_facts` её использует) — портирована
-/// целиком и сделана `pub`, чтобы не простаивать как мёртвый код до того,
-/// как задача 6 её вызовет.
-const QUOTE_MIN_WORDS: usize = 3;
 
 pub fn quotes(text: &str) -> HashSet<String> {
     let without_fences = strip_fences(text);
@@ -551,7 +562,7 @@ pub fn quotes(text: &str) -> HashSet<String> {
 }
 
 /// Нормальная форма слова для сравнения фактов — `facts.py:_norm`. Своя
-/// (не прямой вызов [`crate::morphology::normal_form`]): Python складывает
+/// (не прямой вызов `crate::morphology::normal_form`): Python складывает
 /// до и после разбора регистр/«ё»/краевые дефисы, которых сам
 /// `normal_form` не трогает (он — тонкая обёртка над первым разбором, эта
 /// добавочная нормализация специфична для факт-замка).
@@ -563,7 +574,7 @@ fn norm(word: &str) -> String {
 
 /// Позиции (байтовые смещения в `body`), с которых по мнению Python может
 /// начинаться предложение — `facts.py:_sentence_starts`. Про перенесённый
-/// вручную `SENTENCE_BOUNDARY_RE` см. doc-комментарий модуля (находка 2).
+/// вручную `SENTENCE_BOUNDARY_RE` см. doc-комментарий модуля.
 fn sentence_starts(body: &str) -> HashSet<usize> {
     let mut starts = HashSet::from([0]);
     for m in find_all_linear(&SENTENCE_BOUNDARY_REGEX, body) {
@@ -620,11 +631,11 @@ fn is_proper(word: &str, at_start: bool) -> bool {
 }
 
 /// Факты одного текста — `facts.py:extract_facts`. См. doc-комментарий
-/// модуля про две находки (кванторы-фразы, начало предложения) и про
-/// перевод позиций [`Facts::durations`] из координат `body` в координаты
-/// `text`.
-pub fn extract_facts(text: &str) -> Facts {
+/// модуля про непортированное место (начало предложения) и про перевод
+/// позиций [`Facts::durations`] из координат `body` в координаты `text`.
+pub fn extract_facts(text: &str) -> FactsScan {
     let mut f = Facts::default();
+    let mut truncated = false;
 
     // Код — первым: иначе URL захватит закрывающую кавычку и скроет текст
     // до следующей вставки кода (facts.py:247-250).
@@ -661,7 +672,9 @@ pub fn extract_facts(text: &str) -> Facts {
     }
 
     let masked = mask_foreign(&body);
-    for m in find_all_fallible(&HEDGE_REGEX, &masked, "HEDGE_RE") {
+    let (hedges, trunc) = find_all_fallible(&HEDGE_REGEX, &masked);
+    truncated |= trunc;
+    for m in hedges {
         let raw: String = m.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
         let h = raw.to_lowercase();
         let h = if matches!(h.as_str(), "могут" | "может" | "возможно" | "может быть")
@@ -679,14 +692,17 @@ pub fn extract_facts(text: &str) -> Facts {
         f.hedges.insert(format!("оговорка:{h}"));
     }
 
-    // Находка 1 (doc-комментарий модуля): CLAIM_PHRASE_RE не экспортирован
-    // генератором — кванторы-фразы («до сих пор», «в мире», «в России») не
-    // детектируются, только кванторы-слова ниже (CLAIM_WORDS).
+    // CLAIM_PHRASE_RE без lookaround (см. doc-комментарий модуля) — тот же
+    // find_all_linear, что и у CODE_RE/MONTH_RE выше.
+    for m in find_all_linear(&CLAIM_PHRASE_REGEX, &body) {
+        let phrase = m.as_str().to_lowercase().replace('ё', "е");
+        f.claims.insert(format!("утверждение:{phrase}"));
+    }
 
-    let mut body_durations: HashMap<String, (usize, usize)> = HashMap::new();
-    let number_facts = numeric_facts(&body, Some(&mut body_durations));
-    f.hard.extend(number_facts.into_keys());
-    if !body_durations.is_empty() {
+    let number_scan = numeric_facts(&body);
+    truncated |= number_scan.truncated;
+    f.hard.extend(number_scan.facts.into_keys());
+    if !number_scan.durations.is_empty() {
         let body_offsets = char_byte_offsets(&body);
         let text_offsets = char_byte_offsets(text);
         let to_text = |body_byte: usize| -> usize {
@@ -695,7 +711,7 @@ pub fn extract_facts(text: &str) -> Facts {
                 .expect("смещение совпадения всегда на границе символа body");
             text_offsets[idx]
         };
-        for (key, (start, end)) in body_durations {
+        for (key, (start, end)) in number_scan.durations {
             f.durations.insert(key, (to_text(start), to_text(end)));
         }
     }
@@ -705,7 +721,10 @@ pub fn extract_facts(text: &str) -> Facts {
     let starts = sentence_starts(&body);
     for tok in find_all_linear(&TOKEN_REGEX, &body) {
         let word = tok.as_str();
-        if word.starts_with(|c: char| c.is_ascii_digit()) {
+        // `tok[0].isdigit()` в Python юникодный (не только ASCII `0`-`9`) —
+        // `char::is_numeric` та же широта, в отличие от `is_ascii_digit`
+        // (ревью задачи 5 этапа 2, Minor).
+        if word.starts_with(char::is_numeric) {
             continue;
         }
         let normal = norm(word);
@@ -726,5 +745,8 @@ pub fn extract_facts(text: &str) -> Facts {
         }
     }
 
-    f
+    FactsScan {
+        facts: f,
+        truncated,
+    }
 }
