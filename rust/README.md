@@ -51,7 +51,10 @@
   строки `added`/`swapped`/потерь/`claims_added`/`emphasis_lost`/
   `soft_added`/`review` в том же порядке (`scan.py:220-238`); в `--json` —
   поля `before{source,score,band}` и `facts{...}` дословно как
-  `FactsDiff.as_dict()` (`scan.py:134-135`).
+  `FactsDiff.as_dict()` (`scan.py:134-135`), включая все семь полей каждого
+  спана `review_spans` в порядке Python (`kind, side, start, end, text,
+  before, after`) — без `side` позиции спанов нечитаемы, они считаются по
+  разным строкам.
 
   **Что по-прежнему НЕ совпадает:** у усечённого факт-замока
   (`FactsDiff::truncated`, предел возвратов регекса между `before` и

@@ -584,32 +584,19 @@ fn facts_json(
 }
 
 /// `review_spans` в кодовых точках (как и остальной `--json`, см.
-/// doc-комментарий `report_json`) — у [`humanizer_core::review::ReviewSpan`]
-/// нет поля «сторона» (ревью задачи 4 этапа 2, `review.rs`), поэтому сторона
-/// для перевода байт→кодовые точки определяется ПО ПОЛЯМ `before`/`after`
-/// для десяти видов `REVIEW_RULES` (ревью задачи 8, Important) — ТОЧНО, не
-/// эвристикой: `review.rs::describe_review` (строка 336) решает ту же
-/// задачу тем же сравнением `item.after > item.before`, и это тождество, а
-/// не догадка — `editorial.py:138`/`facts.py:382-384` (задача 6 этапа 2)
-/// пропускают вид, у которого счётчики сторон равны, значит для
-/// ДОШЕДШЕГО сюда спана `before != after` всегда, и `after > before`
-/// тождественно «спан построен срезом из `after`».
+/// doc-комментарий `report_json`), со ВСЕМИ семью полями `as_dict()` и в
+/// том же порядке: `kind, side, start, end, text, before, after`
+/// (`editorial.py:144-147`, `context_review.py:110-112`) — без `side`
+/// позиции спана нечитаемы, они считаются по РАЗНЫМ строкам (финальный
+/// разбор этапа 2, Important 2).
 ///
-/// Для оставшихся семи контекстных видов (`CONTEXT_MESSAGES`,
-/// `review.rs:308-314`/`context_review.rs`) `before == after == 0` ВСЕГДА
-/// (иначе эти счётчики не из чего взять: `review_spans` кладёт туда
-/// константный `0, 0`) — сторону по полям не вывести, остаётся эвристика
-/// по содержимому: ровно одна из `before`/`after` содержит байты
-/// `item.text` на границах `item.span`, спан построен срезом ИЗ НЕЁ.
-/// ponytail: если на обоих текстах байтовый диапазон случайно и валиден, и
-/// совпадает по содержимому — берём исходный текст; ошибается тогда
-/// только позиция (не содержимое), и то лишь когда тексты разошлись по
-/// числу кодовых точек раньше этой позиции. Не наблюдалось на корпусе;
-/// остаток риска — только эти семь видов, не все семнадцать (ревью задачи
-/// 8, Important) — поле не покрыто гейтом паритета (`--cli` не вызывает
-/// `--before`, см. `scripts/test_rust_parity.py::run_cli_parity`) —
-/// апгрейд: пронести сторону явно через `ReviewSpan`, если контекстным
-/// видам это когда-нибудь понадобится точно.
+/// Сторона — и для перевода байт→кодовые точки, и для самого поля `side` —
+/// выводится сравнением счётчиков: `after > before` ⇔ срез из правки. Это
+/// тождество, а не догадка (`review.rs::describe_review` решает ту же
+/// задачу тем же сравнением): вид с равными счётчиками до спана не
+/// доходит (`editorial.py:138`), а контекстные виды и «длительность» несут
+/// признак стороны `1/0` либо `0/1` (`review.rs`, `facts.py:393-397`), —
+/// значит `before != after` у любого спана всех семнадцати видов.
 #[cfg(feature = "morphology")]
 fn review_spans_json(
     spans: &[humanizer_core::review::ReviewSpan],
@@ -620,23 +607,19 @@ fn review_spans_json(
         spans
             .iter()
             .map(|s| {
-                let source = if s.after != s.before {
-                    if s.after > s.before {
-                        after
-                    } else {
-                        before
-                    }
-                } else if before.get(s.span.start..s.span.end) == Some(s.text.as_str()) {
-                    before
-                } else {
-                    after
-                };
-                let chars = s.span.to_chars(source);
+                let from_after = s.after > s.before;
+                let chars = s.span.to_chars(if from_after { after } else { before });
                 Json::Obj(vec![
                     ("kind", Json::str(s.kind.clone())),
+                    (
+                        "side",
+                        Json::str(if from_after { "after" } else { "before" }),
+                    ),
                     ("start", Json::UInt(chars.start)),
                     ("end", Json::UInt(chars.end)),
                     ("text", Json::str(s.text.clone())),
+                    ("before", Json::UInt(s.before)),
+                    ("after", Json::UInt(s.after)),
                 ])
             })
             .collect(),
@@ -681,6 +664,14 @@ mod review_spans_json_tests {
         let json = review_spans_json(std::slice::from_ref(&span), before, after).render();
         assert!(json.contains("\"start\":6"), "{json}");
         assert!(json.contains("\"end\":10"), "{json}");
+        // Состав и порядок полей — дословно `as_dict()` (Important 2
+        // финального разбора): сверено живым `scan.py --json`.
+        assert_eq!(
+            json,
+            "[{\"kind\":\"условие\",\"side\":\"after\",\"start\":6,\"end\":10,\
+             \"text\":\"WORD\",\"before\":0,\"after\":1}]",
+            "{json}"
+        );
     }
 
     /// Контрольная пара: счётчики перевёрнуты (`before=1, after=0`) —
@@ -700,6 +691,7 @@ mod review_spans_json_tests {
         let json = review_spans_json(std::slice::from_ref(&span), before, after).render();
         assert!(json.contains("\"start\":11"), "{json}");
         assert!(json.contains("\"end\":15"), "{json}");
+        assert!(json.contains("\"side\":\"before\""), "{json}");
     }
 }
 

@@ -410,3 +410,35 @@ fn single_dash_flag_is_not_taken_for_a_file_name() {
     // А ровно `-` по-прежнему stdin, а не флаг.
     assert!(run_stdin("Стоит отметить, что план готов.").contains("Стоит отметить"));
 }
+
+#[cfg(feature = "morphology")]
+#[test]
+fn review_spans_in_json_match_python_field_for_field() {
+    // Финальный разбор этапа 2, Important 1 и 2: `--json` обязан печатать
+    // все семь полей каждого спана в порядке `as_dict()`, с честными
+    // `side`/`before`/`after` — без `side` позиции нечитаемы (здесь `59`
+    // одного спана считается по исходнику, `59` другого — по правке).
+    //
+    // Пара подобрана так, чтобы один прогон накрыл всё сразу: два спана
+    // КОНТЕКСТНОГО вида «статус» (их `before`/`after` раньше были нулями и
+    // их порядок зависел от хэша), плюс «длительность» с ОБЕИХ сторон.
+    // Ожидаемая строка снята живым `diff_facts(...).as_dict()` на этих же
+    // фикстурах и совпала с выводом бинаря байт в байт.
+    let out = run(&[
+        "--json",
+        "--before",
+        "fixtures/facts_before_spans.txt",
+        "fixtures/facts_after_spans.txt",
+    ]);
+    let expected = concat!(
+        r#""review_spans":[{"kind":"статус","side":"before","start":0,"end":17,"#,
+        r#""text":"❌ заказ отправлен","before":1,"after":0},"#,
+        r#"{"kind":"статус","side":"before","start":18,"end":34,"#,
+        r#""text":"❌ платёж оплачен","before":1,"after":0},"#,
+        r#"{"kind":"длительность","side":"before","start":59,"end":73,"#,
+        r#""text":"5 рабочих дней","before":1,"after":0},"#,
+        r#"{"kind":"длительность","side":"after","start":59,"end":72,"#,
+        r#""text":"3 рабочих дня","before":0,"after":1}]"#,
+    );
+    assert!(out.contains(expected), "ожидалось {expected}\nв {out}");
+}
