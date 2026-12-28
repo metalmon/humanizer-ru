@@ -1,12 +1,13 @@
-//! TDD для `facts::diff_facts`/`number_swaps`/`visible_losses`/`facts_verdict`
-//! (задача 6 этапа 2) — сравнение версий, вторая половина факт-замка.
-//! Ожидаемые значения измерены прогоном настоящего
+//! TDD для `facts::diff_facts`/`visible_losses`/`facts_verdict` (задача 6
+//! этапа 2) — сравнение версий, вторая половина факт-замка. `number_swaps`
+//! сам — `pub(crate)`, наружу виден только через `FactsDiff::swapped`, здесь
+//! не тестируется отдельно. Ожидаемые значения измерены прогоном настоящего
 //! `skills/humanizer-ru/scripts/humanizer_metrics/facts.py:diff_facts` на тех
 //! же текстах (не придуманы), см. `task-6-report.md`.
 
 #![cfg(feature = "morphology")]
 
-use humanizer_core::facts::{diff_facts, facts_verdict, number_swaps, visible_losses};
+use humanizer_core::facts::{diff_facts, facts_verdict, visible_losses};
 
 /// Жёсткая грань: в «после» появилось число, которого не было в «до» —
 /// `ok() == false`. Измерено на паре «Встреча пройдёт в четверг.» →
@@ -52,7 +53,6 @@ fn numbers_swapping_anchors_is_reported() {
     assert!(d.lost.is_empty() && d.added.is_empty());
     assert!(d.ok());
     assert!(d.requires_review());
-    assert_eq!(number_swaps(before, after), vec!["30 и 50".to_string()]);
 }
 
 /// Review Focus 2: совпадающие тексты. Самый вероятный источник ложных
@@ -152,6 +152,56 @@ fn hedge_replaced_by_synonym_is_not_a_loss() {
     let d = diff_facts(before, after);
     assert!(d.lost.is_empty());
     assert!(d.review_spans.is_empty());
+}
+
+/// Ревью задачи 6, Important 2: `visible_losses` опознаёт сторону «до» у
+/// спана «возможность» эвристикой `before > after` (своего поля `side` у
+/// `ReviewSpan` нет — решение задачи 4). Эта эвристика точна РОВНО потому,
+/// что `review::review_spans` пропускает вид целиком, когда число вхождений
+/// на обеих сторонах совпало (`review.rs:280-282`: `if groups[0].len() ==
+/// groups[1].len() { continue; }`) — значит у ЛЮБОГО выпущенного спана вида
+/// «возможность» `before != after`. Тест охраняет именно эту связку: если
+/// тот `continue` когда-нибудь уйдёт (или вид «возможность» станет давать
+/// равные счётчики по другой причине), эвристика `visible_losses` тихо
+/// сломается — а этот тест упадёт первым.
+///
+/// НЕ обобщается на семь контекстных видов (`CONTEXT_MESSAGES`: «условия
+/// оплаты», «статус», … — `review.rs::review_spans`, ветка `contextual`):
+/// те намеренно несут `before == after == 0` (решение задачи 4, ни один из
+/// семи не нуждается в счётчиках для `describe_review`). Но «возможность» —
+/// вид `REVIEW_RULES`, не контекстный, и в семёрку контекстных попасть не
+/// может.
+#[test]
+fn possibility_review_span_never_has_equal_before_and_after() {
+    let pairs = [
+        (
+            "Решение может сработать в четверг.",
+            "Решение сработает в четверг.",
+        ),
+        (
+            "Решение сработает в четверг.",
+            "Решение может сработать в четверг.",
+        ),
+        (
+            "Может быть, встреча перенесётся, а может быть и нет.",
+            "Встреча перенесётся.",
+        ),
+    ];
+    let mut seen_possibility = false;
+    for (before, after) in pairs {
+        let d = diff_facts(before, after);
+        for span in d.review_spans.iter().filter(|s| s.kind == "возможность") {
+            seen_possibility = true;
+            assert_ne!(
+                span.before, span.after,
+                "возможность обязана давать before != after: {span:?}"
+            );
+        }
+    }
+    assert!(
+        seen_possibility,
+        "ни одна пара не дала спан «возможность» — проверить фикстуры теста"
+    );
 }
 
 /// Разметка и выделение: пропавший заголовок — потеря (`lost`, формат
