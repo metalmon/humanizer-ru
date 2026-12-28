@@ -93,8 +93,14 @@ const STOPWORDS: &[&str] = &[
 /// не идёт. Как и `STOPWORDS` выше, не генератор задачи 2: `_PROPER_TAGS` —
 /// не калиброванный порог, а список имени граммем, которого нет в
 /// `lang::ru::rules` (найдено и перенесено вручную, как и `STOPWORDS`).
+///
+/// `pub(crate)`, не приватная: `facts.py:_is_proper` (задача 5 этапа 2)
+/// сверяет те же пять тегов для той же цели (законная заглавная буква, а не
+/// одна и та же проверка, переписанная второй копией) — состав сверен
+/// словно построчно между `facts.py` и `structure.py` (задача 1 этапа 2,
+/// риск расхождения измерен и равен нулю).
 #[cfg(feature = "morphology")]
-const PROPER_TAGS: &[&str] = &["Name", "Surn", "Geox", "Orgn", "Patr"];
+pub(crate) const PROPER_TAGS: &[&str] = &["Name", "Surn", "Geox", "Orgn", "Patr"];
 
 fn find_words(s: &str) -> Vec<&str> {
     WORD_RE

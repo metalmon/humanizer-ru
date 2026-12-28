@@ -38,6 +38,8 @@
 pub mod burstiness;
 #[cfg(feature = "ru")]
 pub mod context_review;
+#[cfg(feature = "morphology")]
+pub mod facts;
 pub mod lang;
 #[cfg(feature = "ru")]
 pub mod lexical;
