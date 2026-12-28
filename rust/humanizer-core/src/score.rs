@@ -11,11 +11,13 @@
 //! строке означает расхождение в расчёте, потому что числа в неё подставлены
 //! из того же вычисления, что и сам штраф.
 //!
-//! Чего в `rules` нет и чего поэтому нет здесь: русских названий полос
-//! («чисто»/«правка»/«рерайт») из `score.py:_band`. Генератор их не
-//! экспортирует, а выписывать руками значение Python запрещено, поэтому
-//! наружу отдаётся [`Band`] — перечисление, а не строка; отображение в текст
-//! для пользователя — забота хоста (и харнесса паритета).
+//! Русские названия полос («чисто»/«правка»/«рерайт», `score.py:_band`)
+//! генератор печатает в `rules::score::BAND_*_NAME`, получая их вызовом
+//! самого `_band()` на представительных баллах (задача 10, решение 1) — не
+//! переписывая литералом. [`Band::as_str`] — единственное место, где эти три
+//! константы читаются; сам [`Band`] остаётся перечислением, а не строкой,
+//! чтобы сравнение полос (`==`) не зависело от того, как хост решит её
+//! напечатать.
 
 use crate::lang::ru::rules::burstiness::{CV_HUMAN_TARGET, STACCATO_MIN_RUN};
 use crate::lang::ru::rules::lexical::LEX_MIN_TOKENS;
@@ -25,10 +27,11 @@ use crate::lang::ru::rules::repeats::REPEAT_MIN_PHRASES;
 #[cfg(feature = "morphology")]
 use crate::lang::ru::rules::score::NV_PENALTY_MAX;
 use crate::lang::ru::rules::score::{
-    BAND_CLEAN, BAND_EDIT, CHAT_WRAP_CATEGORY, CHAT_WRAP_EACH, CHAT_WRAP_MAX, COPY_PASTE_CATEGORY,
-    DENSITY_MIN_WORDS, EM_DASH_NAME, HUMAN_ZERO_SHARE, LEX_MUTED_GENRES, LEX_PENALTY_MAX,
-    LEX_SLOPE, LEX_THRESHOLD, REPEAT_SHOW, SIGNATURE_CATEGORY, SIGNATURE_FIRST, SIGNATURE_MAX,
-    SIGNATURE_NEXT, STACCATO_PENALTY, STACCATO_PENALTY_MAX, STERILE_MIN_WORDS,
+    BAND_CLEAN, BAND_CLEAN_NAME, BAND_EDIT, BAND_EDIT_NAME, BAND_REWRITE_NAME, CHAT_WRAP_CATEGORY,
+    CHAT_WRAP_EACH, CHAT_WRAP_MAX, COPY_PASTE_CATEGORY, DENSITY_MIN_WORDS, EM_DASH_NAME,
+    HUMAN_ZERO_SHARE, LEX_MUTED_GENRES, LEX_PENALTY_MAX, LEX_SLOPE, LEX_THRESHOLD, REPEAT_SHOW,
+    SIGNATURE_CATEGORY, SIGNATURE_FIRST, SIGNATURE_MAX, SIGNATURE_NEXT, STACCATO_PENALTY,
+    STACCATO_PENALTY_MAX, STERILE_MIN_WORDS,
 };
 use crate::lang::ru::rules::structure::{
     LISTICLE_MIN_ITEMS, LISTICLE_SHARE_AI, PARA_CV_AI, PARA_MIN_COUNT,
@@ -63,6 +66,19 @@ impl Band {
             Band::Edit
         } else {
             Band::Rewrite
+        }
+    }
+
+    /// Русское название полосы, как его печатает Python (`score.py:_band`) и
+    /// кладёт в JSON `ScanReport.as_dict()["band"]`. Строки — сгенерированные
+    /// константы `rules::score::BAND_*_NAME` (см. doc-комментарий модуля), не
+    /// литералы: CLI (задача 10) обязан печатать именно эту строку и в
+    /// тексте, и в JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Band::Clean => BAND_CLEAN_NAME,
+            Band::Edit => BAND_EDIT_NAME,
+            Band::Rewrite => BAND_REWRITE_NAME,
         }
     }
 }

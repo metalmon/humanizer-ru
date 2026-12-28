@@ -271,10 +271,13 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
 /// отбирает её тем же префиксом (`NV_REASON_PREFIX`).
 const NV_REASON_PREFIX: &str = "номинальность";
 
-/// Полоса в машинный ключ. Русские названия полос (`score.py:_band`)
-/// генератор правил не экспортирует, поэтому в Rust их нет вовсе (см.
-/// doc-комментарий `score.rs`); отображение «чисто» -> «clean» делает
-/// харнесс на стороне Python, где эти строки и живут.
+/// Полоса в машинный ключ для сверки с `BAND_NAMES` харнесса
+/// (`scripts/test_rust_parity.py`). Начиная с задачи 10 `Band::as_str()`
+/// умеет отдавать и сами русские названия («чисто»/«правка»/«рерайт») из
+/// `rules::score::BAND_*_NAME` — этот модуль их намеренно не использует:
+/// `scan:<жанр>` сверяет `score_wo_nv`/`band` диагностически, по машинному
+/// ключу, как делал до задачи 10, а не по тому же контракту, что настоящий
+/// CLI (`humanizer-cli`), который печатает именно `Band::as_str()`.
 fn band_name(band: humanizer_core::Band) -> &'static str {
     match band {
         humanizer_core::Band::Clean => "clean",

@@ -108,6 +108,31 @@ def check_every_python_constant_is_exported() -> None:
               f"{name} (решение 2 брифа задачи 2) не найдена в rules.rs")
 
 
+def check_band_names_come_from_band_function() -> None:
+    """Задача 10, решение 1: CLI Rust печатает полосу вердикта
+    («чисто»/«правка»/«рерайт») из трёх констант rules::score::BAND_*_NAME.
+    Они обязаны приходить вызовом самого `score._band()` на представительных
+    баллах (не литералом) — иначе следующая правка `_band()` в Python молча
+    разойдётся со строкой, зашитой в генератор. Тест ловит и забытую
+    регенерацию, и будущий соблазн заменить вызов литералом."""
+    import humanizer_metrics.score as score_mod
+
+    expected = {
+        "BAND_CLEAN_NAME": score_mod._band(100),
+        "BAND_EDIT_NAME": score_mod._band(score_mod.BAND_CLEAN - 1),
+        "BAND_REWRITE_NAME": score_mod._band(0),
+    }
+    check(len(set(expected.values())) == 3,
+          f"_band отдал не три разных полосы: {expected}")
+    rust_src = RULES_RS.read_text(encoding="utf-8")
+    for name, value in expected.items():
+        m = re.search(rf'pub const {name}: &str = r#*"([^"]*)"#*;', rust_src)
+        check(m is not None, f"{name} не найдена в rules.rs как pub const &str")
+        if m:
+            check(m.group(1) == value,
+                  f"{name} = {m.group(1)!r} в rules.rs, а score._band() сейчас отдаёт {value!r}")
+
+
 def check_readiness_patterns_carry_multiline_flag() -> None:
     """editorial.py:79 зовёт readiness() через
     `re.finditer(pattern, masked, re.IGNORECASE | re.MULTILINE)` — ДВА флага.
@@ -136,6 +161,7 @@ def check_link_definition_is_case_sensitive_multiline() -> None:
 def main() -> int:
     check_rust_export_matches_source()
     check_every_python_constant_is_exported()
+    check_band_names_come_from_band_function()
     check_readiness_patterns_carry_multiline_flag()
     check_link_definition_is_case_sensitive_multiline()
     print(f"OK — {passed} проверок прошли.")

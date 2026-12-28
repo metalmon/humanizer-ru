@@ -543,6 +543,9 @@ pub mod score {
     pub const CHAT_WRAP_MAX: usize = 20;
     pub const BAND_CLEAN: usize = 85;
     pub const BAND_EDIT: usize = 60;
+    pub const BAND_CLEAN_NAME: &str = r"чисто";
+    pub const BAND_EDIT_NAME: &str = r"правка";
+    pub const BAND_REWRITE_NAME: &str = r"рерайт";
     pub const HUMAN_ZERO_SHARE: &[(usize, f64)] = &[(100, 42.2), (200, 21.0), (400, 15.1)];
     pub const STERILE_MIN_WORDS: usize = 100;
     pub const STACCATO_PENALTY: usize = 8;

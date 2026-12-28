@@ -44,6 +44,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "humanizer-cli"
+version = "0.1.0"
+dependencies = [
+ "humanizer-core",
+]
+
+[[package]]
 name = "humanizer-core"
 version = "0.1.0"
 dependencies = [

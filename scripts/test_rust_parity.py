@@ -29,6 +29,11 @@ Python читает файлы через Path.read_text() — это universal 
 сломанный путь, недокачанный checkout): тихий "0 из 0, всё совпало" — это
 не прошедшая проверка, а непроверка, которая маскируется под неё.
 
+`--cli` (задача 10) — отдельный режим: сверяет не внутренний харнесс-бинарь
+humanizer-parity, а НАСТОЯЩИЙ `humanizer --json` (`rust/humanizer-cli`) с
+`ScanReport.as_dict()` на корпусе × 5 жанров — контракт, который видит
+скилл, вызывая CLI вместо Python. См. `run_cli_parity`/`_compare_cli` ниже.
+
 Без cargo тест пропускается с пометкой; в CI toolchain ставится отдельным шагом.
 """
 
@@ -50,6 +55,14 @@ from typing import Callable
 ROOT = Path(__file__).resolve().parents[1]
 RUST_DIR = ROOT / "rust"
 sys.path.insert(0, str(ROOT / "skills" / "humanizer-ru" / "scripts"))
+
+# Консоль Windows (cp1251, cp866) не печатает ⛔/✗/кириллицу в сообщениях о
+# расхождении — без этого само сообщение об упавшей сверке роняло бы скрипт
+# UnicodeEncodeError раньше, чем его кто-то прочитает (поймано вживую при
+# отладке `--cli`, задача 10).
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 from humanizer_metrics import cyrillic_share, mask_foreign, scan_report, strip_foreign  # noqa: E402
 from humanizer_metrics.burstiness import _word_count, rhythm  # noqa: E402
@@ -254,9 +267,11 @@ def _synthetic_cases() -> list[tuple[str, str]]:
 
 # Полоса вердикта в машинный ключ. Словарь строится из самого `_band`, а не из
 # выписанных руками «чисто»/«правка»/«рерайт»: переименование полосы в
-# score.py должно ронять сверку, а не тихо расходиться с Rust (где русских
-# названий полос нет вовсе — генератор правил их не экспортирует, см.
-# doc-комментарий rust/humanizer-core/src/score.rs).
+# score.py должно ронять сверку, а не тихо расходиться с Rust. Нужен модулю
+# `scan:<жанр>` humanizer-parity, который сверяет диагностический
+# `score_wo_nv`/`band` машинным ключом (см. doc-комментарий `band_name` в
+# rust/humanizer-parity/src/main.rs) — настоящий CLI (`--cli` ниже) сверяется
+# по самой русской строке `Band::as_str()` (задача 10), без этой карты.
 BAND_NAMES = {_band(100): "clean", _band(BAND_CLEAN - 1): "edit", _band(0): "rewrite"}
 assert len(BAND_NAMES) == 3, f"_band отдал не три разных полосы: {BAND_NAMES}"
 # Тот же префикс, которым отбирает причину «номинальность»
@@ -491,6 +506,24 @@ def build_binary(cargo: str) -> Path:
         print(res.stderr)
         raise SystemExit("[rust-parity] ✗ сборка humanizer-parity упала")
     name = "humanizer-parity.exe" if os.name == "nt" else "humanizer-parity"
+    return RUST_DIR / "target" / "release" / name
+
+
+def build_cli_binary(cargo: str) -> Path:
+    """Тот же приём, что `build_binary`, но для настоящего `humanizer-cli`
+    (задача 10, `--cli` ниже): отдельная функция, а не параметр у
+    `build_binary` — пакет и имя бинаря у CLI другие (`humanizer`, не
+    `humanizer-parity`), а дублировать десяток строк дешевле, чем усложнять
+    сигнатуру уже проверенной функции."""
+    res = subprocess.run(
+        [cargo, "build", "--release", "-p", "humanizer-cli"],
+        cwd=RUST_DIR, capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    if res.returncode != 0:
+        print(res.stdout)
+        print(res.stderr)
+        raise SystemExit("[rust-parity] ✗ сборка humanizer-cli упала")
+    name = "humanizer.exe" if os.name == "nt" else "humanizer"
     return RUST_DIR / "target" / "release" / name
 
 
@@ -804,6 +837,155 @@ def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) 
     report_path.write_text(head + "\n".join(lines), encoding="utf-8")
 
 
+# --- `--cli`: паритет настоящего бинаря humanizer-cli (задача 10) ---------
+#
+# Отличие от `scan-<жанр>`/`MODULES` выше: те сверяют humanizer-parity
+# (внутренний харнесс-бинарь, печатает диагностические поля вроде
+# score_wo_nv не из контракта хоста). Этот блок гоняет САМ `humanizer --json`
+# — ровно то, что получит скилл вместо Python, — и сверяет его с
+# `ScanReport.as_dict()` по контракту задачи 10 (брифа, шаг 5): состав полей
+# и значения, а не внутренняя диагностика.
+#
+# Допуск нужен ровно там же, где у `scan-<жанр>`: ранжирование разбора
+# `rs-morphy4` независимо от `pymorphy3` (ревью задачи 8) двигает
+# `noun_verb_ratio`, штраф за номинальность и — у текстов на границе 85/60 —
+# саму полосу. Базовые линии те же самые (`rust/PARITY.md`), не придуманы
+# заново для этого блока.
+CLI_MORPH_TOLERANT = {"nouns": 7, "verbs": 3, "noun_verb_ratio": 2.42, "nominalizations": 2}
+CLI_SCORE_TOLERANCE = 1  # та же базовая линия, что MODULES["scan-<genre>"].tolerant["score"]
+
+
+def _run_cli_json(binary: Path, path: Path, genre: str) -> dict:
+    res = subprocess.run(
+        [str(binary), "--json", "--genre", genre, str(path)],
+        capture_output=True, text=True, encoding="utf-8", check=False,
+    )
+    if res.returncode not in (0, 1):
+        raise RuntimeError(f"humanizer --json упал неожиданно (код {res.returncode}): {res.stderr}")
+    try:
+        return json.loads(res.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"humanizer --json вернул не-JSON: {exc}\n{res.stdout[:500]}") from exc
+
+
+def _deep_equal(py_value, rust_value) -> bool:
+    """`_values_equal` (допуск FLOAT_TOLERANCE на плавающей точке), только
+    рекурсивно — поля верхнего уровня у `ScanReport.as_dict()` сами вложенные
+    словари/списки (`rhythm`, `structure`, `hard_bans`, ...), а плавающая
+    точка там внутри, не только снаружи."""
+    if isinstance(py_value, dict) and isinstance(rust_value, dict):
+        return set(py_value) == set(rust_value) and all(
+            _deep_equal(py_value[k], rust_value[k]) for k in py_value
+        )
+    if isinstance(py_value, list) and isinstance(rust_value, list):
+        return len(py_value) == len(rust_value) and all(
+            _deep_equal(a, b) for a, b in zip(py_value, rust_value)
+        )
+    return _values_equal(py_value, rust_value)
+
+
+def _compare_cli(tag: str, py: dict, rust: dict) -> list[str]:
+    """Сверяет один ответ `humanizer --json` с `scan_report(...).as_dict()`.
+    `score`/`band`/`penalties`/`morph` — особые (см. doc-комментарий блока
+    выше и `_compute_scan`, тот же приём: `score_wo_nv`/`_band` точно, сам
+    `score` и морфология — в допуске). Всё остальное — `_deep_equal`."""
+    failures: list[str] = []
+
+    py_morph = py.get("morph") or {}
+    rust_morph = rust.get("morph") or {}
+    for fld, max_diff in CLI_MORPH_TOLERANT.items():
+        if fld not in py_morph or fld not in rust_morph:
+            failures.append(
+                f"{tag}: morph.{fld} отсутствует (py={fld in py_morph}, rust={fld in rust_morph})"
+            )
+            continue
+        diff = abs(float(py_morph[fld]) - float(rust_morph[fld]))
+        if diff > max_diff:
+            failures.append(
+                f"{tag}: morph.{fld} допуск превышен |py - rust| = {diff} > {max_diff} (rust/PARITY.md)"
+            )
+
+    def score_wo_nv(penalties: list[dict]) -> int:
+        return max(0, min(100, 100 + sum(
+            p["points"] for p in penalties if not p["reason"].startswith(NV_REASON_PREFIX)
+        )))
+
+    # Полосу (как и в `_compute_scan`/`scan:<жанр>` выше) нельзя требовать
+    # точно на САМОМ экспортируемом `band`: `score.py:244` считает штраф за
+    # номинальность от `noun_verb_ratio`, независимый разбор `rs-morphy4`
+    # иногда толкает текст через жёсткую отсечку 60/85 (это и значит
+    # «допуск на морфологию» — не намёк, что CLI посчитал неверно). Поэтому
+    # полоса сверяется через ОДИНАКОВО построенный на обеих сторонах прокси
+    # `_band(score_wo_nv)` — то же самое, чем доказывает паритет
+    # `scan:<жанр>` (`rust/humanizer-parity/src/main.rs`), а не настоящим
+    # полем `rust["band"]`/`py["band"]` (оба — реальные, с номинальностью,
+    # и полосу настоящего CLI это не отменяет, просто ею нельзя мерить
+    # паритет буквально).
+    py_wo_nv = score_wo_nv(py["penalties"])
+    rust_wo_nv = score_wo_nv(rust["penalties"])
+    if py_wo_nv != rust_wo_nv:
+        failures.append(f"{tag}: score_wo_nv py={py_wo_nv} rust={rust_wo_nv}")
+    if _band(py_wo_nv) != _band(rust_wo_nv):
+        failures.append(
+            f"{tag}: полоса-прокси (от score_wo_nv) py={_band(py_wo_nv)!r} rust={_band(rust_wo_nv)!r} "
+            f"(настоящие band: py={py['band']!r} rust={rust['band']!r})"
+        )
+    if abs(py["score"] - rust["score"]) > CLI_SCORE_TOLERANCE:
+        failures.append(f"{tag}: score py={py['score']} rust={rust['score']} "
+                         f"(допуск {CLI_SCORE_TOLERANCE}, rust/PARITY.md)")
+
+    py_pen = [p for p in py["penalties"] if not p["reason"].startswith(NV_REASON_PREFIX)]
+    rust_pen = [p for p in rust["penalties"] if not p["reason"].startswith(NV_REASON_PREFIX)]
+    if py_pen != rust_pen:
+        failures.append(f"{tag}: penalties (без номинальности)\n      py   {py_pen}\n      rust {rust_pen}")
+
+    skip = {"score", "band", "penalties", "morph"}
+    for key, value in py.items():
+        if key in skip:
+            continue
+        if key not in rust:
+            failures.append(f"{tag}: поля {key!r} нет в ответе humanizer")
+            continue
+        if not _deep_equal(value, rust[key]):
+            failures.append(f"{tag}: {key} py != rust\n      py   {value!r}\n      rust {rust[key]!r}")
+    extra = set(rust) - set(py)
+    if extra:
+        failures.append(f"{tag}: у humanizer лишние поля {extra}, которых нет в ScanReport.as_dict()")
+    return failures
+
+
+def run_cli_parity(binary: Path, tmp_root: Path) -> tuple[int, int, list[str]]:
+    """Корпус × 5 жанров через САМ бинарь `humanizer --json` (не
+    humanizer-parity). Синтетику сюда намеренно не берём: это нагрузочный,
+    а не граничный тест — границы уже покрыты модулями `MODULES` выше, а
+    здесь цель — доказать, что сам CLI (разбор аргументов, чтение файла,
+    сборка JSON) не потерял и не исказил то, что уже посчитал `Scanner`."""
+    cases = _corpus_cases()
+    if not cases:
+        return 0, 0, ["[cli]: ни одного случая для сверки — пустой корпус"]
+    temp_paths = _write_temp_cases(cases, tmp_root, "cli")
+    passed = 0
+    total = 0
+    failures: list[str] = []
+    for genre in GENRES:
+        for (label, _text), tf in zip(cases, temp_paths):
+            total += 1
+            tag = f"{label} [cli:{genre}]"
+            text = tf.read_text(encoding="utf-8")
+            py = scan_report(text, genre).as_dict()
+            try:
+                rust = _run_cli_json(binary, tf, genre)
+            except RuntimeError as exc:
+                failures.append(f"{tag}: {exc}")
+                continue
+            case_failures = _compare_cli(tag, py, rust)
+            if case_failures:
+                failures.extend(case_failures)
+            else:
+                passed += 1
+    return passed, total, failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
@@ -812,6 +994,9 @@ def main() -> int:
     group.add_argument("--module", choices=sorted(MODULES), action="append",
                         help="сверить модуль (можно повторять)")
     group.add_argument("--all", action="store_true", help="сверить все зарегистрированные модули")
+    group.add_argument("--cli", action="store_true",
+                        help="сверить настоящий бинарь humanizer-cli (`humanizer --json`) с "
+                             "ScanReport.as_dict() на корпусе × 5 жанров (задача 10, шаг 5)")
     parser.add_argument("--report", type=Path,
                          help="послойный отчёт о морфологии (шаг 5 task-8-brief.md); "
                               "нужен --module morphology")
@@ -826,33 +1011,43 @@ def main() -> int:
         print("[rust-parity] ! cargo не найден, паритет не проверен")
         return 0
 
-    names = sorted(MODULES) if args.all else sorted(dict.fromkeys(args.module))
-    binary = build_binary(cargo)
+    names = sorted(MODULES) if args.all else sorted(dict.fromkeys(args.module or ()))
     tmp_root = ROOT / "eval" / "out" / "rust_parity"
 
     total_passed = 0
     total_checked = 0
     total_failures: list[str] = []
     tolerant_report: list[str] = []
-    for name in names:
-        passed, checked, failures, tolerant_observed = run_module(name, MODULES[name], binary, tmp_root)
+
+    if names:
+        binary = build_binary(cargo)
+        for name in names:
+            passed, checked, failures, tolerant_observed = run_module(name, MODULES[name], binary, tmp_root)
+            total_passed += passed
+            total_checked += checked
+            total_failures += failures
+            # Ревью задачи 8 (Critical), п.4: наблюдаемый максимум по каждому
+            # допускаемому полю печатается на КАЖДОМ прогоне, не только когда
+            # допуск превышен — иначе дрейф к потолку обнаружится только в
+            # момент самого превышения, а не заранее.
+            for fld, observed in tolerant_observed.items():
+                baseline = MODULES[name].tolerant[fld]
+                tolerant_report.append(
+                    f"  допуск [{name}.{fld}]: наблюдённый максимум {observed} "
+                    f"(базовая линия {baseline}, rust/PARITY.md)"
+                )
+
+        if args.report:
+            generate_morphology_report(args.report, binary, tmp_root)
+            print(f"[rust-parity] отчёт записан: {args.report}")
+
+    if args.cli:
+        cli_binary = build_cli_binary(cargo)
+        passed, checked, failures = run_cli_parity(cli_binary, tmp_root)
         total_passed += passed
         total_checked += checked
         total_failures += failures
-        # Ревью задачи 8 (Critical), п.4: наблюдаемый максимум по каждому
-        # допускаемому полю печатается на КАЖДОМ прогоне, не только когда
-        # допуск превышен — иначе дрейф к потолку обнаружится только в
-        # момент самого превышения, а не заранее.
-        for fld, observed in tolerant_observed.items():
-            baseline = MODULES[name].tolerant[fld]
-            tolerant_report.append(
-                f"  допуск [{name}.{fld}]: наблюдённый максимум {observed} "
-                f"(базовая линия {baseline}, rust/PARITY.md)"
-            )
-
-    if args.report:
-        generate_morphology_report(args.report, binary, tmp_root)
-        print(f"[rust-parity] отчёт записан: {args.report}")
+        names = ["cli"]
 
     print("=== test_rust_parity ===")
     print(f"  модули: {', '.join(names)}; случаев: {total_checked}; совпало: {total_passed}")

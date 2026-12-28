@@ -1,0 +1,209 @@
+//! Интеграционные тесты CLI `humanizer` (задача 10): гоняют СКОМПИЛИРОВАННЫЙ
+//! бинарь подпроцессом (`CARGO_BIN_EXE_humanizer`) — так и положено для
+//! бинарных крейтов, раз в `humanizer-cli` нет lib-таргета. Эталон
+//! поведения — `skills/humanizer-ru/scripts/scan.py`; значения во
+//! фикстурах `fixtures/*.txt` сняты реальным прогоном `scan.py --json`
+//! (см. task-10-report.md), не придуманы.
+//!
+//! `top_level_keys` ниже — НЕ JSON-парсер: задача 10 запрещает новые
+//! зависимости (`serde_json` в их числе), а тесту нужен только список
+//! ключей верхнего уровня, не разбор значений. Для значений используется
+//! `contains` по компактному (без пробелов) формату, который печатает
+//! сам бинарь (см. `src/json.rs`), — он известен заранее, это не угадывание.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_humanizer")
+}
+
+fn run(args: &[&str]) -> String {
+    let out = Command::new(bin())
+        .args(args)
+        .output()
+        .expect("не удалось запустить humanizer");
+    String::from_utf8(out.stdout).expect("stdout не в UTF-8")
+}
+
+fn run_status(args: &[&str]) -> i32 {
+    let out = Command::new(bin())
+        .args(args)
+        .output()
+        .expect("не удалось запустить humanizer");
+    out.status
+        .code()
+        .expect("процесс завершился сигналом, не кодом")
+}
+
+fn run_stderr(args: &[&str]) -> String {
+    let out = Command::new(bin())
+        .args(args)
+        .output()
+        .expect("не удалось запустить humanizer");
+    String::from_utf8(out.stderr).expect("stderr не в UTF-8")
+}
+
+fn run_stdin(text: &str) -> String {
+    let mut child = Command::new(bin())
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("не удалось запустить humanizer");
+    child
+        .stdin
+        .take()
+        .expect("нет stdin")
+        .write_all(text.as_bytes())
+        .expect("не удалось записать в stdin");
+    let out = child.wait_with_output().expect("humanizer не завершился");
+    String::from_utf8(out.stdout).expect("stdout не в UTF-8")
+}
+
+/// Ключи JSON-объекта НА ВЕРХНЕМ УРОВНЕ (глубина 1) — проход по строке, не
+/// разбор значений (см. doc-комментарий файла). Вложенные одноимённые поля
+/// (например, `rhythm.words` при проверке верхнеуровневого `words`) не
+/// должны давать ложное совпадение — отсюда и отслеживание глубины, а не
+/// простой `contains("\"words\":")`.
+fn top_level_keys(json: &str) -> Vec<String> {
+    let bytes = json.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut expecting_key = false;
+    let mut keys = Vec::new();
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if in_string {
+            if escape {
+                escape = false;
+            } else if c == '\\' {
+                escape = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '"' if depth == 1 && expecting_key => {
+                let start = i + 1;
+                let mut j = start;
+                let mut esc = false;
+                while j < bytes.len() {
+                    let cj = bytes[j] as char;
+                    if esc {
+                        esc = false;
+                    } else if cj == '\\' {
+                        esc = true;
+                    } else if cj == '"' {
+                        break;
+                    }
+                    j += 1;
+                }
+                keys.push(json[start..j].to_string());
+                expecting_key = false;
+                // `j` — индекс закрывающей кавычки ключа, она уже разобрана
+                // целиком: `in_string` не трогаем (мы не внутри строки),
+                // просто продолжаем сразу после неё.
+                i = j + 1;
+                continue;
+            }
+            '"' => in_string = true,
+            '{' | '[' => {
+                depth += 1;
+                if depth == 1 {
+                    expecting_key = c == '{';
+                }
+            }
+            '}' | ']' => depth -= 1,
+            ',' if depth == 1 => expecting_key = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    keys
+}
+
+#[test]
+fn top_level_keys_ignores_nested_fields() {
+    // Самопроверка самого хелпера: `words` вложен в `rhythm`, а на верхнем
+    // уровне его нет вовсе — наивный `contains("\"words\":")` прошёл бы
+    // тест по ошибке.
+    let json = r#"{"a":1,"rhythm":{"words":5},"list":[{"words":9}]}"#;
+    assert_eq!(top_level_keys(json), vec!["a", "rhythm", "list"]);
+}
+
+#[test]
+fn json_output_matches_python_field_set() {
+    let out = run(&["--json", "--genre", "legal", "fixtures/letter.txt"]);
+    let keys = top_level_keys(&out);
+    for key in [
+        "score",
+        "band",
+        "penalties",
+        "notes",
+        "genre",
+        "readiness",
+        "words",
+        "hard_bans",
+        "hard_ban_count",
+        "markers",
+        "marker_count",
+        "muted_by_genre",
+        "rhythm",
+        "morph",
+        "structure",
+        "lexical",
+        "repeats",
+    ] {
+        assert!(keys.iter().any(|k| k == key), "нет поля {key} в {out}");
+    }
+}
+
+#[test]
+fn strict_mode_exits_nonzero_on_hard_bans() {
+    assert_ne!(run_status(&["--strict", "fixtures/slop.txt"]), 0);
+    assert_eq!(run_status(&["--strict", "fixtures/clean.txt"]), 0);
+}
+
+#[test]
+fn unknown_genre_is_rejected_with_message() {
+    let err = run_stderr(&["--genre", "поэзия", "fixtures/letter.txt"]);
+    assert!(err.contains("неизвестный жанр"), "{err}");
+}
+
+#[test]
+fn stdin_source_works() {
+    assert!(run_stdin("Стоит отметить, что план готов.").contains("Стоит отметить"));
+}
+
+#[test]
+fn json_values_match_known_python_scores() {
+    // Числа сняты прогоном `scan.py --json` на тех же фикстурах
+    // (task-10-report.md) и совпадают с уже проверенными в
+    // rust/humanizer-core/tests/scan.rs (`clean_text_lands_in_clean_band`,
+    // `slop_text_lands_in_rewrite_band`).
+    let clean = run(&["--json", "fixtures/clean.txt"]);
+    assert!(clean.contains("\"score\":100"), "{clean}");
+    assert!(clean.contains("\"band\":\"чисто\""), "{clean}");
+    assert!(clean.contains("\"hard_ban_count\":0"), "{clean}");
+
+    let slop = run(&["--json", "fixtures/slop.txt"]);
+    assert!(slop.contains("\"score\":39"), "{slop}");
+    assert!(slop.contains("\"band\":\"рерайт\""), "{slop}");
+    assert!(slop.contains("\"hard_ban_count\":4"), "{slop}");
+}
+
+#[test]
+fn missing_file_exits_with_usage_error_code() {
+    assert_eq!(run_status(&["fixtures/does-not-exist.txt"]), 2);
+}
+
+#[test]
+fn text_report_exits_zero_for_clean_text() {
+    assert_eq!(run_status(&["fixtures/clean.txt"]), 0);
+    assert_ne!(run_status(&["fixtures/slop.txt"]), 0);
+}

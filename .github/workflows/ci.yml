@@ -187,6 +187,9 @@ jobs:
       - name: Паритет с Python по всем модулям (test_rust_parity)
         run: python scripts/test_rust_parity.py --all
 
+      - name: Паритет настоящего CLI (humanizer --json) с ScanReport.as_dict()
+        run: python scripts/test_rust_parity.py --cli
+
   # Тесты сканера на других версиях Python. Пакет обещает requires-python >= 3.10,
   # action ставит 3.12, основной job гоняет 3.11. Остальные гейты не зависят от
   # версии и идут один раз в основном job, чтобы время CI не выросло в разы.

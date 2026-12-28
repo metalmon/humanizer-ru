@@ -364,6 +364,15 @@ def build_rust() -> dict:
                 "CHAT_WRAP_MAX": score.CHAT_WRAP_MAX,
                 "BAND_CLEAN": score.BAND_CLEAN,
                 "BAND_EDIT": score.BAND_EDIT,
+                # Русские названия полос вердикта («чисто»/«правка»/«рерайт»,
+                # score.py:_band). CLI Rust (задача 10) печатает полосу текстом
+                # и в отчёте, и в JSON — строку нельзя переписывать руками
+                # (голос `score.py` модуля выше), поэтому она снята вызовом
+                # самого `_band()` на представительных баллах, той же техникой,
+                # что `scripts/test_rust_parity.py:260` уже строит BAND_NAMES.
+                "BAND_CLEAN_NAME": score._band(100),
+                "BAND_EDIT_NAME": score._band(score.BAND_CLEAN - 1),
+                "BAND_REWRITE_NAME": score._band(0),
                 "HUMAN_ZERO_SHARE": list(score.HUMAN_ZERO_SHARE),
                 "STERILE_MIN_WORDS": score.STERILE_MIN_WORDS,
                 "STACCATO_PENALTY": score.STACCATO_PENALTY,

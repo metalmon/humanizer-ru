@@ -1,0 +1,16 @@
+[package]
+name = "humanizer-cli"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "humanizer"
+path = "src/main.rs"
+
+[dependencies]
+# Никаких зависимостей, кроме самого ядра: разбор аргументов и JSON — руками
+# (задача 10, глобальные ограничения брифа). humanizer-core тянется с его
+# умолчальными фичами ("ru", "morphology") — ровно тем набором, что нужен
+# полному Scanner::scan.
+humanizer-core = { path = "../humanizer-core" }
