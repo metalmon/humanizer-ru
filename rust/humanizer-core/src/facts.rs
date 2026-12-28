@@ -593,6 +593,14 @@ pub fn markup_counts(text: &str) -> MarkupCountsScan {
     }
 }
 
+/// Цитаты вне кода и блоков кода — `facts.py::_quotes`.
+///
+/// В Python это приватная `_quotes`; здесь `pub` по единственной причине —
+/// её зовёт интеграционный тест `tests/facts_extract.rs` (внешний крейт,
+/// `pub(crate)` ему недоступен). Других потребителей нет: хосту нужен
+/// `Scanner::diff_facts`. Строка стоит здесь, чтобы следующий читатель не
+/// решил, что поверхность крейта расширена зря (финальный разбор этапа 2,
+/// мелочь 3).
 pub fn quotes(text: &str) -> HashSet<String> {
     let without_fences = strip_fences(text);
     // CODE_RE.sub(" ", …) — код заменяется ПРОБЕЛОМ (не вырезается): так
