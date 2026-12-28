@@ -67,6 +67,7 @@ for _stream in (sys.stdout, sys.stderr):
 from humanizer_metrics import cyrillic_share, mask_foreign, scan_report, strip_foreign  # noqa: E402
 from humanizer_metrics.burstiness import _word_count, rhythm  # noqa: E402
 from humanizer_metrics.editorial import readiness, readiness_lines  # noqa: E402
+from humanizer_metrics.facts import diff_facts, facts_verdict  # noqa: E402
 from humanizer_metrics.lexical import lexical_stats  # noqa: E402
 from humanizer_metrics.markers import GENRES, scan_hard_bans, scan_markers  # noqa: E402
 from humanizer_metrics.morphology import _is_cyrillic_word, get_morph, morph_stats  # noqa: E402
@@ -361,6 +362,81 @@ def _compute_segment(text: str) -> dict:
     return {"sentences": sents, "word_counts": [_word_count(s) for s in sents]}
 
 
+def _facts_cases() -> list[tuple[str, str]]:
+    """Пары до/после для факт-замка — источник задачи 1 этапа 2
+    (`scripts/measure_facts_morph.py::gather_pairs`): корпус
+    `eval/corpus/raw↔humanized` по совпадающим именам плюс встроенные случаи
+    `test_editorial.py`/`test_facts_numbers.py`, импортом. Переиспользуется
+    тем же приёмом (`exec_module`), что `_markdown_boundary_cases`/
+    `_synthetic_cases` выше — второй сборщик пар разошёлся бы с тем, которому
+    он должен быть эталоном (решение задачи 1, см. doc-комментарий
+    `measure_facts_morph.py`). Источник громко падает при пустом/малом наборе
+    (`gather_pairs` сама бросает `SystemExit` меньше семи пар) — отдельного
+    механизма здесь заводить не нужно.
+
+    `facts`, в отличие от остальных модулей, сравнивает ДВА текста на случай,
+    а не один — пара кодируется JSON-строкой `{"before", "after"}` в то же
+    поле "один текст на случай", которым пользуется общий `run_module`
+    (`_compute_facts` ниже её раскодирует; `humanizer-parity` — тоже, см.
+    `rust/humanizer-parity/src/main.rs`): заводить для facts второй прогон
+    мимо разделяемого ModuleSpec/run_module дороже, чем закодировать пару.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "_measure_facts_morph_for_rust_parity", ROOT / "scripts" / "measure_facts_morph.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    pairs = module.gather_pairs()
+    return [(label, json.dumps({"before": before, "after": after})) for label, before, after in pairs]
+
+
+def _compute_facts(text: str) -> dict:
+    """Факт-замок на паре до/после — `diff_facts(before, after)` (задача 6
+    этапа 2). `text` — не текст хоста, а JSON-пара `{"before", "after"}`
+    (см. `_facts_cases`).
+
+    `requires_review` — свойство `FactsDiff`, не ключ `as_dict()` (его там
+    нет вовсе) — сверяется отдельным вызовом, не через словарь.
+
+    `review_spans` сверяется по контракту задачи (вид, позиции, текст) —
+    `side`/счётчики `before`/`after` каждого спана в сравнение НЕ входят
+    (`ReviewSpan` в Rust не несёт `side` вовсе, см. doc-комментарий
+    `review.rs`): поэтому здесь список спанов схлопывается до ровно тех
+    четырёх полей, которые печатает `humanizer-parity`, иначе строгое
+    равенство словарей (`_values_equal` в `run_module`) упало бы на лишних
+    ключах Python, не на настоящем расхождении. Позиции — кодовые точки той
+    стороны (`before`/`after`), на которой найден спан; переводятся в байты
+    ТОЙ ЖЕ строки перед сверкой — тем же приёмом, что `_compute_markers`/
+    `_compute_readiness`.
+    """
+    pair = json.loads(text)
+    before, after = pair["before"], pair["after"]
+    diff = diff_facts(before, after)
+    d = diff.as_dict()
+
+    def to_bytes(side_text: str, codepoint_pos: int) -> int:
+        return len(side_text[:codepoint_pos].encode("utf-8"))
+
+    spans = [
+        {
+            "kind": item["kind"],
+            "start": to_bytes(before if item["side"] == "before" else after, item["start"]),
+            "end": to_bytes(before if item["side"] == "before" else after, item["end"]),
+            "text": item["text"],
+        }
+        for item in d["review_spans"]
+    ]
+    return {
+        "ok": d["ok"], "lost": d["lost"], "added": d["added"], "kept": d["kept"],
+        "soft_added": d["soft_added"], "claims_added": d["claims_added"],
+        "emphasis_lost": d["emphasis_lost"], "swapped": d["swapped"],
+        "review": d["review"], "review_spans": spans,
+        "requires_review": diff.requires_review, "status": d["status"],
+        "facts_verdict": facts_verdict(diff),
+    }
+
+
 def _values_equal(py_value, rust_value) -> bool:
     """Сверка одного поля: плавающая точка — с допуском FLOAT_TOLERANCE (шаг 5
     task-5-brief.md), остальное — строгим равенством, как раньше. `bool` в
@@ -439,6 +515,15 @@ MODULES: dict[str, ModuleSpec] = {
                            bitwise=("mattr_bits",)),
     "repeats": ModuleSpec(cases=_corpus_cases, compute=_compute_repeats),
     "readiness": ModuleSpec(cases=_corpus_cases, compute=_compute_readiness),
+    # Гейт паритета факт-замка на парах до/после (задача 7 этапа 2). Источник
+    # случаев — не корпус, а пары `_facts_cases` (задача 1 этапа 2: риск
+    # измерен и равен нулю — 0/32 по ключам «имя:», 0/2 по «число словами:»,
+    # 513/513 по опознанию имени собственного, см. `rust/PARITY-FACTS.md`).
+    # Поэтому точный паритет здесь ожидается без `tolerant`: `ok`,
+    # `requires_review` и `status` в допуск не входят ни при каких
+    # обстоятельствах (решение задачи), а остальные поля в допуск не
+    # потребовались — измеренный риск оказался нулевым.
+    "facts": ModuleSpec(cases=_facts_cases, compute=_compute_facts),
     # Сборка целиком: балл, полоса, причины, заметки, границы измерения — в
     # каждом из ПЯТИ жанров (жанр снимает часть банов и категорий, а в
     # news/academic/legal ещё и штраф за лексическое разнообразие: на одном

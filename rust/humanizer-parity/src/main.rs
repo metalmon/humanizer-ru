@@ -190,6 +190,55 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "lines": humanizer_core::readiness::lines(&scan.hits),
             })
         }
+        // Гейт паритета факт-замка на парах до/после (задача 7 этапа 2).
+        // `text` — не текст хоста, а JSON-пара `{"before", "after"}`
+        // (кодирует её `scripts/test_rust_parity.py::_facts_cases`): facts, в
+        // отличие от остальных модулей, сравнивает ДВА текста на случай, а
+        // не один, и закодировать пару в то же поле "один текст на случай"
+        // дешевле, чем заводить для facts второй прогон мимо разделяемого
+        // `run_module`/`ModuleSpec` харнесса.
+        //
+        // `review_spans` схлопнут до (kind, start, end, text) — ровно тех
+        // полей, которые харнесс сверяет по контракту задачи (вид, позиции,
+        // текст): `ReviewSpan::before`/`after` сюда намеренно не идут, как и
+        // `side` (которого у `ReviewSpan` и нет, см. doc-комментарий
+        // `review.rs`) — харнесс схлопывает Python-сторону до тех же четырёх
+        // полей перед сверкой (`_compute_facts`), иначе строгое равенство
+        // словарей упало бы на лишнем ключе, не на настоящем расхождении.
+        "facts" => {
+            let pair: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("{path}: факт-замок ждёт JSON-пару {{before, after}}: {e}"))?;
+            let before = pair
+                .get("before")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("{path}: нет текстового поля before"))?;
+            let after = pair
+                .get("after")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("{path}: нет текстового поля after"))?;
+            let diff = humanizer_core::facts::diff_facts(before, after);
+            serde_json::json!({
+                "file": path,
+                "ok": diff.ok(),
+                "lost": diff.lost,
+                "added": diff.added,
+                "kept": diff.kept,
+                "soft_added": diff.soft_added,
+                "claims_added": diff.claims_added,
+                "emphasis_lost": diff.emphasis_lost,
+                "swapped": diff.swapped,
+                "review": diff.review(),
+                "review_spans": diff.review_spans.iter().map(|s| serde_json::json!({
+                    "kind": s.kind,
+                    "start": s.span.start,
+                    "end": s.span.end,
+                    "text": s.text,
+                })).collect::<Vec<_>>(),
+                "requires_review": diff.requires_review(),
+                "status": diff.status(),
+                "facts_verdict": humanizer_core::facts::facts_verdict(&diff),
+            })
+        }
         // Полный отчёт сканера — `scan_report(text, genre)` в Python.
         // Жанр едет в имени модуля (`scan:academic`): перечисление `Genre`
         // неизвестного жанра не допускает, строковый разбор живёт тут, в CLI.
