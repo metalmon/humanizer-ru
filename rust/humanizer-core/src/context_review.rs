@@ -45,7 +45,7 @@
 //! индексируются кодовыми точками); в Rust `fancy_regex` отдаёт БАЙТОВЫЕ
 //! офсеты `masked`, а `masked` и `text` совпадают по числу символов, но не
 //! по байтам. Поэтому каждый репортируемый [`ContextChange::span`] и
-//! [`ContextChange::text`] переведены через [`crate::markdown::MaskedOffsets`]
+//! [`ContextChange::text`] переведены через `crate::markdown::MaskedOffsets`
 //! в байтовые координаты ОРИГИНАЛЬНОГО `text` той стороны (before/after),
 //! которой он принадлежит — тем же способом, каким `Scanner::scan`
 //! переводит спаны банов и маркеров.
