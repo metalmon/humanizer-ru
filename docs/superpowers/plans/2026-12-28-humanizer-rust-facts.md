@@ -184,7 +184,7 @@ git commit -m "feat(rust): сопоставление условий между 
 
 **Interfaces:**
 - Consumes: `context_review::context_changes` (задача 3), `lang::ru::rules::REVIEW_RULES`.
-- Produces: `struct ReviewSpan { kind: String, text: String, span: Span }`, `review::review_spans(before: &str, after: &str) -> Vec<ReviewSpan>`, `review::describe_review(item: &ReviewSpan) -> String`.
+- Produces: `struct ReviewSpan { kind: String, text: String, span: Span }`, `review::review_spans(before: &str, after: &str) -> ReviewScan`, где `struct ReviewScan { spans: Vec<ReviewSpan>, truncated: bool }` — по образцу `MarkerScan` и `ReadinessScan` этапа 1, `review::describe_review(item: &ReviewSpan) -> String`.
 
 Авторитет — `editorial.py:101-154` (`REVIEW_RULES`, `review_spans`, `describe_review`).
 
@@ -297,7 +297,7 @@ git commit -m "feat(rust): извлечение фактов из текста"
 - Test: `rust/humanizer-core/tests/facts_diff.rs`
 
 **Interfaces:**
-- Consumes: `facts::extract_facts` (задача 5), `review::review_spans` (задача 4).
+- Consumes: `facts::extract_facts` (задача 5), `review::review_spans` (задача 4), возвращающий `ReviewScan { spans, truncated }` — флаг обязан дойти до `warning` и `unmeasured` тем же общим механизмом, что флаги маркеров и готовности.
 - Produces: `struct FactsDiff { lost: Vec<String>, added: Vec<String>, kept: usize, soft_added: Vec<String>, claims_added: Vec<String>, emphasis_lost: Vec<String>, swapped: Vec<String>, review_spans: Vec<ReviewSpan> }` с методами `ok() -> bool` (ровно `added.is_empty()`), `requires_review() -> bool`, `status() -> &'static str`, `review() -> Vec<String>`; `facts::diff_facts(before: &str, after: &str) -> FactsDiff`, `facts::number_swaps(before: &str, after: &str) -> Vec<String>`, `facts::visible_losses(lost: &[String], spans: &[ReviewSpan]) -> Vec<String>`, `facts::facts_verdict(d: &FactsDiff) -> String`. Публично: `Scanner::diff_facts(&self, before: &str, after: &str) -> FactsDiff`.
 
 - [ ] **Шаг 1: Написать падающий тест**
