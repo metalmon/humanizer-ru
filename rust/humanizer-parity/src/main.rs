@@ -235,6 +235,12 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                     "text": s.text,
                 })).collect::<Vec<_>>(),
                 "requires_review": diff.requires_review(),
+                // Флаг Rust-только: Python сверяет его с литеральным `False`
+                // (`_compute_facts`). Сверка, не видящая усечения, способна
+                // его ратифицировать — поэтому поле печатается, а не
+                // опускается как «нечего сравнивать» (финальный разбор
+                // этапа 2, мелочь 3/седьмой случай формы).
+                "truncated": diff.truncated,
                 "status": diff.status(),
                 "facts_verdict": humanizer_core::facts::facts_verdict(&diff),
             })

@@ -401,8 +401,11 @@ def _compute_facts(text: str) -> dict:
 
     `review_spans` сверяется по контракту задачи (вид, позиции, текст) —
     `side`/счётчики `before`/`after` каждого спана в сравнение НЕ входят
-    (`ReviewSpan` в Rust не несёт `side` вовсе, см. doc-комментарий
-    `review.rs`): поэтому здесь список спанов схлопывается до ровно тех
+    (`ReviewSpan` в Rust не несёт поля `side`: сторона выводится из
+    счётчиков, см. doc-комментарий `review.rs`; сами счётчики с версии
+    финального разбора этапа 2 питоновские и у контекстных видов тоже, но
+    контракт задачи их не называет): поэтому здесь список спанов
+    схлопывается до ровно тех
     четырёх полей, которые печатает `humanizer-parity`, иначе строгое
     равенство словарей (`_values_equal` в `run_module`) упало бы на лишних
     ключах Python, не на настоящем расхождении. Позиции — кодовые точки той
@@ -432,7 +435,13 @@ def _compute_facts(text: str) -> dict:
         "soft_added": d["soft_added"], "claims_added": d["claims_added"],
         "emphasis_lost": d["emphasis_lost"], "swapped": d["swapped"],
         "review": d["review"], "review_spans": spans,
-        "requires_review": diff.requires_review, "status": d["status"],
+        "requires_review": diff.requires_review,
+        # Флага усечения у Python нет (`re` не знает предела возвратов) —
+        # сверяется с литеральным False: на этих 145 парах Rust обязан
+        # досматривать тела до конца. Сверка, не видящая усечения, способна
+        # его ратифицировать (финальный разбор этапа 2).
+        "truncated": False,
+        "status": d["status"],
         "facts_verdict": facts_verdict(diff),
     }
 
