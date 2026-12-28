@@ -668,6 +668,35 @@ def _nominality_penalty(nv: float) -> int:
     return min(NV_PENALTY_MAX, round((nv - NV_TARGET) / 0.5 * 3))
 
 
+def _word_layer_counts(py_words: list[str], rust_words: list[dict], morph) -> tuple[int, int, int, int, int, int]:
+    """Пословная сверка `pos`/`normal_form`/`is_known` — тело цикла слоёв 1-3
+    `generate_morphology_report`, вынесенное отдельной функцией (R2
+    progress.md задачи 1 этапа 2: `scripts/measure_facts_morph.py` сверяет
+    то же самое на парах, не корпусе, и не должен заводить для этого
+    параллельный измеритель — он переиспользует ровно этот код через
+    импорт). Возвращает (pos_match, pos_total, lemma_match, lemma_total,
+    known_match, known_total); вызывающий сам ведёт накопление по случаям."""
+    pos_total = pos_match = lemma_total = lemma_match = known_total = known_match = 0
+    for w, rw in zip(py_words, rust_words):
+        p = morph.parse(w)[0]
+        pos_total += 1
+        # `p.tag.POS` — `None` у pymorphy3 для спецтокенов (латиница,
+        # пунктуация, числа: LATN/PNCT/NUMB/UNKN не входят в категорию
+        # POS этого тегсета вовсе, только в `grammemes`). У rs-morphy4
+        # `tag.pos` — всегда строка, этим же кодом "LATN"/"UNKN" и
+        # помечает такие токены. `str(...)` — чтобы просто не упасть
+        # на сравнении `None == "LATN"` через `__eq__` тегсета
+        # pymorphy3 (см. task-8-report.md): это намеренно НЕ матч, а
+        # честно учтённое расхождение представления тега, а не догадка
+        # о равенстве.
+        pos_match += str(p.tag.POS) == rw["pos"]
+        lemma_total += 1
+        lemma_match += p.normal_form == rw["normal_form"]
+        known_total += 1
+        known_match += p.is_known == rw["is_known"]
+    return pos_match, pos_total, lemma_match, lemma_total, known_match, known_total
+
+
 def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) -> None:
     """Решение 4 брифа задачи 8: мерить послойно, не только по итоговому
     штрафу. Пишет `report_path` (`rust/PARITY.md`) с: пословным совпадением
@@ -717,23 +746,13 @@ def generate_morphology_report(report_path: Path, binary: Path, tmp_root: Path) 
                 f"(py={len(py_words)}, rust={len(rust_words)})"
             )
         else:
-            for w, rw in zip(py_words, rust_words):
-                p = morph.parse(w)[0]
-                pos_total += 1
-                # `p.tag.POS` — `None` у pymorphy3 для спецтокенов (латиница,
-                # пунктуация, числа: LATN/PNCT/NUMB/UNKN не входят в категорию
-                # POS этого тегсета вовсе, только в `grammemes`). У rs-morphy4
-                # `tag.pos` — всегда строка, этим же кодом "LATN"/"UNKN" и
-                # помечает такие токены. `str(...)` — чтобы просто не упасть
-                # на сравнении `None == "LATN"` через `__eq__` тегсета
-                # pymorphy3 (см. task-8-report.md): это намеренно НЕ матч, а
-                # честно учтённое расхождение представления тега, а не догадка
-                # о равенстве.
-                pos_match += str(p.tag.POS) == rw["pos"]
-                lemma_total += 1
-                lemma_match += p.normal_form == rw["normal_form"]
-                known_total += 1
-                known_match += p.is_known == rw["is_known"]
+            pm, pt, lm, lt, km, kt = _word_layer_counts(py_words, rust_words, morph)
+            pos_match += pm
+            pos_total += pt
+            lemma_match += lm
+            lemma_total += lt
+            known_match += km
+            known_total += kt
 
         # --- Слой 4: noun_verb_ratio -----------------------------------------
         ratio_diffs.append(abs(py_stats.noun_verb_ratio - rust_morph["noun_verb_ratio"]))
