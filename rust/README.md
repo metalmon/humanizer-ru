@@ -38,21 +38,57 @@
   для хоста (агента-скилла) не урезан — урезан только человекочитаемый
   текстовый режим для интерактивного запуска.
 
+## Фичи `humanizer-core`
+
+| Фича | По умолчанию | Что даёт |
+|---|---|---|
+| `ru` | да | Русские правила: границы чужого текста, маркеры, ритм, структура. **Весь** публичный сканер закрыт ею: без `ru` крейт собирается, но умеет только `markdown`, а `Scanner` в нём не существует. |
+| `morphology` | да | Морфологический разбор (словоформы, номинальность, `title_case_headings`). Подтягивает `ru`. Без неё `Report::morph` равен `None`, а `Report::unmeasured` содержит `"nominality"` — граница измерения объявлена, а не замолчана. |
+| `serde` | нет | Производная `Serialize` на всех типах, которые пересекают границу крейта (`Report` и всё, что в нём лежит). Тянет только `serde` с `derive` — формат выбирает хост. `Deserialize` сознательно нет. |
+
+### Пороги откалиброваны на русском корпусе
+
+Все числа в `score`, `burstiness`, `structure`, `lexical` и `repeats` сняты на
+русском корпусе (`eval/corpus`) и на другой язык НЕ переносятся. Фича языка —
+это пакет данных целиком: сгенерированный `rules.rs` плюс своя калибровка
+порогов плюс свой адаптер морфологии. Включить гипотетический `en` и получить
+осмысленный балл с русскими порогами нельзя: новый язык требует собственной
+калибровки, иначе сканер будет уверенно считать чужой язык (требование
+дизайна, `docs/superpowers/specs/2026-12-27-humanizer-rust-core-design.md:248-250`).
+
 ## Паритет с Python
 
 ```
 python scripts/test_rust_parity.py --module markdown
 python scripts/test_rust_parity.py --all
+python scripts/test_rust_parity.py --cli
 ```
 
-Харнесс собирает `humanizer-parity`, гонит его по `eval/corpus/{raw,human,humanized,literary,modern}/*.txt`
-и построчно сверяет результат с Python-реализацией.
+`--all` собирает `humanizer-parity`, гонит его по
+`eval/corpus/{raw,human,humanized,literary,modern}/*.txt` и по 11 синтетическим
+случаям в каждом из пяти жанров (755 случаев) и построчно сверяет результат с
+Python-реализацией.
+
+`--cli` — отдельный гейт на САМ бинарь `humanizer --json` (не
+`humanizer-parity`): 240 случаев, 48 файлов корпуса × 5 жанров. Он доказывает,
+что слой CLI (разбор аргументов, чтение файла, сборка JSON) не потерял и не
+исказил то, что уже посчитал `Scanner`. Его послабления относительно `--all`
+перечислены в `rust/PARITY.md`.
 
 ## Сборка и проверки
 
 ```
 cd rust
 cargo fmt --check
-cargo clippy -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace
+cargo test -p humanizer-core --no-default-features
+cargo test -p humanizer-core --no-default-features --features ru
+cargo test --workspace --all-features
 ```
+
+Четыре комбинации фич, а не одна: именно за сборкой без `default-features`
+никто не следил, и она ломалась. Урезанные комбинации гоняются с
+`-p humanizer-core` — при сборке воркспейса целиком `humanizer-cli` и
+`humanizer-parity` тянут ядро с умолчальными фичами, и унификация возвращает
+`ru`/`morphology` обратно.
