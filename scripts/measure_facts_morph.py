@@ -225,6 +225,24 @@ def _needed_words(tokens: list[tuple[str, bool]]) -> set[str]:
 # --- Rust-эквиваленты _is_proper/_norm: подстановка is_known/normal_form ----
 
 
+def _reaches_rust_branch(tok: str) -> bool:
+    """Истина ровно тогда, когда `_is_proper`/`_is_proper_rust` в принципе
+    доходят до строки, которая читает `is_known` (из `pymorphy3` или
+    `rs-morphy4` соответственно) — те же три отсечки, что в начале обеих
+    функций, вынесенные отдельно, чтобы не гадать задним числом, какая
+    доля заявленного знаменателя слоя 2/4 реально нагружает Rust-подстановку
+    (ревью задачи 1, Important 1): токен со строчной буквы или латиница
+    решают классификацию без обращения к морфологии вовсе, а граммемно
+    опознанное имя собственное решает её одним и тем же питоновским
+    разбором на обеих сторонах — `is_known` там попросту не читается."""
+    if not tok[:1].isupper():
+        return False
+    if tok.isascii():
+        return False
+    p = get_morph().parse(tok.lower())[0]
+    return not (PROPER_TAGS & set(p.tag.grammemes))
+
+
 def _is_proper_rust(tok: str, at_start: bool, rust_info: dict[str, dict]) -> bool:
     """`_is_proper` (facts.py), но с `is_known` от `rs-morphy4` вместо
     `pymorphy3` — единственная подстановка, которую можно сделать БЕЗ
@@ -241,8 +259,14 @@ def _is_proper_rust(tok: str, at_start: bool, rust_info: dict[str, dict]) -> boo
     if PROPER_TAGS & set(p.tag.grammemes):
         return True
     entry = rust_info.get(low)
-    rust_is_known = entry["is_known"] if entry else p.is_known  # не удалось спросить Rust — см. «Что не измерено»
-    if not rust_is_known:
+    # `_needed_words` (и денаминатор `_rust_word_info`) включает ЛЮБОЙ
+    # токен с заглавной буквы, не латиницу, независимо от граммем — он
+    # обязан был уже запросить Rust про `low` раньше, чем мы сюда дошли.
+    # Тихая подмена на `p.is_known` здесь превратила бы измерение в
+    # сравнение Python с Python, если это условие когда-нибудь разойдётся
+    # с `_needed_words` (ревью задачи 1, Minor): падать громко, не тихо.
+    assert entry is not None, f"не запрошен Rust-разбор для {low!r} — денаминатор _needed_words разошёлся с веткой"
+    if not entry["is_known"]:
         return True
     return not at_start
 
@@ -340,17 +364,20 @@ def measure(pairs: list[tuple[str, str, str]], binary: Path, tmp_root: Path) -> 
     # (заглавная буква, не латиница — только там ветка `_is_proper` вообще
     # обращается к морфологии; остальные токены совпали бы тривиально и
     # раздули бы знаменатель без информации).
-    proper_total = proper_match = 0
+    proper_total = proper_match = proper_effective = proper_effective_match = 0
     proper_mismatches: list[tuple[str, str]] = []
     for label, tokens in all_tokens.items():
         for tok, at_start in tokens:
             if not (tok[:1].isupper() and not tok.isascii()):
                 continue
             proper_total += 1
+            effective = _reaches_rust_branch(tok)
+            proper_effective += effective
             py_val = _is_proper(tok, at_start)
             rust_val = _is_proper_rust(tok, at_start, rust_info)
             if py_val == rust_val:
                 proper_match += 1
+                proper_effective_match += effective
             else:
                 proper_mismatches.append((label, tok))
 
@@ -373,7 +400,14 @@ def measure(pairs: list[tuple[str, str, str]], binary: Path, tmp_root: Path) -> 
 
     # Слой 4 (условие остановки, шаг 3 брифа): среди слов «после», которых
     # не было в «до», расходится ли опознание имени собственного.
-    new_word_total = 0
+    # `new_word_total` считает КАЖДЫЙ такой токен (бриф спрашивает про
+    # "слово в после, отсутствующее в до" без дополнительных условий), но
+    # для подавляющего большинства из них (строчные, латиница, граммемно
+    # опознанные) ответ не зависит от Rust вовсе — `new_word_effective`
+    # считает только те, что реально доходят до ветки `is_known` (ревью
+    # задачи 1, Important 1): это и есть настоящая проверенная популяция
+    # стоп-условия, а не заявленный знаменатель.
+    new_word_total = new_word_effective = 0
     risky: list[tuple[str, str]] = []
     for label, before, after in pairs:
         before_surface = {tok.lower() for tok, _ in _fact_tokens(before)}
@@ -382,6 +416,8 @@ def measure(pairs: list[tuple[str, str, str]], binary: Path, tmp_root: Path) -> 
             if low in before_surface:
                 continue
             new_word_total += 1
+            if _reaches_rust_branch(tok):
+                new_word_effective += 1
             py_val = _is_proper(tok, at_start)
             rust_val = _is_proper_rust(tok, at_start, rust_info)
             if py_val != rust_val:
@@ -398,12 +434,15 @@ def measure(pairs: list[tuple[str, str, str]], binary: Path, tmp_root: Path) -> 
         "known": (known_match, known_total),
         "length_mismatches": length_mismatches,
         "proper": (proper_match, proper_total),
+        "proper_effective": (proper_effective_match, proper_effective),
         "proper_mismatches": proper_mismatches,
         "key_total_by_prefix": key_total_by_prefix,
         "key_diff_by_prefix": key_diff_by_prefix,
         "key_diff_examples": key_diff_examples,
         "new_word_total": new_word_total,
+        "new_word_effective": new_word_effective,
         "risky": risky,
+        "risky_pairs": len({label for label, _ in risky}),
         "proper_tags_match": proper_tags_match,
     }
 
@@ -416,6 +455,7 @@ def render_report(stats: dict) -> str:
     lm, lt = stats["lemma"]
     km, kt = stats["known"]
     prm, prt = stats["proper"]
+    prem, pret = stats["proper_effective"]
 
     lines = [
         "# Паритет Rust/Python: морфология фактов на парах (задача 1, этап 2)",
@@ -457,11 +497,29 @@ def render_report(stats: dict) -> str:
         "независимо, см. «Что не измерено» ниже) и равном `at_start` (позиция в "
         "предложении, не морфология).",
         "",
-        f"| Слой | Результат | Знаменатель |",
+        "**Оговорка про само поле `is_known` (перекрёстная ссылка на "
+        "`rust/PARITY.md:110`, задача 8 этапа 1).** Слои 2 и 4 этого отчёта "
+        "целиком опираются на то, что значение `is_known`, которое отдаёт "
+        "`humanizer-parity`, — это `MorphAnalyzer::word_is_known()` "
+        "(точное словарное совпадение), а НЕ `first_parse().is_known` "
+        "отдельного разбора. На корпусе этапа 1 оба дали одинаковые 100%, но "
+        "тождественность установлена эмпирически, а не доказана — "
+        "расхождение между ними возможно (см. doc-комментарий "
+        "`morphology.rs::is_known`).",
+        "",
+        "**Важно про знаменатель (ревью задачи 1, Important 1).** `_is_proper` и "
+        "`_is_proper_rust` замыкаются ОДИНАКОВО до чтения `is_known`, если токен "
+        "со строчной буквы (обе сразу `False`) или граммемно опознан как имя "
+        "собственное (обе `True` через один и тот же питоновский разбор) — "
+        "подстановка Rust в этих случаях ничего не проверяет, что бы ни вернул "
+        "`rs-morphy4`. Действующий знаменатель — только токены, которые реально "
+        "доходят до строки, читающей `is_known`.",
+        "",
+        f"| Слой | Результат (заявленный знаменатель) | Результат (действующий знаменатель) |",
         "|---|---|---|",
-        f"| `_is_proper` (ветка `is_known`) | {pct(prm, prt)} | токены с заглавной буквы, "
-        "не латиница (только они доходят до ветки, зависящей от морфологии) "
-        f"во всех текстах пар — {prt} {ru_plural(prt, 'токен', 'токена', 'токенов')} |",
+        f"| `_is_proper` (ветка `is_known`) | {pct(prm, prt)} — все токены с заглавной "
+        f"буквы, не латиница | {pct(prem, pret)} — реально дошли до чтения `is_known` "
+        "(заглавная + не латиница + граммемы `pymorphy3` НЕ дали `PROPER_TAGS`) |",
         "",
     ]
     if stats["proper_mismatches"]:
@@ -489,9 +547,10 @@ def render_report(stats: dict) -> str:
         "тексты без названий и имён), в `eval/corpus/humanized` — 2; "
         "остальные приходят из встроенных случаев (`Анна`, `Борис` и т.п.). "
         "Это не подогнанный, а реальный состав корпуса — на нём и мерено. "
-        f"Главный сигнал о риске для `ok` — слой 2 ({prt} "
-        f"{ru_plural(prt, 'токен', 'токена', 'токенов')}, в основном из "
-        "корпуса) и слой 4 ниже, а не этот маленький знаменатель сам по себе.",
+        f"Главный сигнал о риске для `ok` — слой 2 ({pret} "
+        f"{ru_plural(pret, 'токен', 'токена', 'токенов')}, реально нагрузивших "
+        f"Rust-подстановку, из {prt} заявленных) и слой 4 ниже, а не этот "
+        "маленький знаменатель сам по себе.",
         "",
     ]
     if stats["key_diff_examples"]:
@@ -506,14 +565,23 @@ def render_report(stats: dict) -> str:
         "как имени собственного И это слово появилось в «после», которого не "
         f"было в «до» (решение 1 дизайна). Проверено **{stats['new_word_total']}** "
         f"{ru_plural(stats['new_word_total'], 'слово', 'слова', 'слов')} «после», "
-        "отсутствующих в «до» (по совпадению написания, без учёта регистра).",
+        "отсутствующих в «до» (по совпадению написания, без учёта регистра) — "
+        "это заявленный знаменатель брифа.",
+        "",
+        "**Действующий знаменатель (ревью задачи 1, Important 1).** Как и в "
+        "слое 2, большинство из них (строчные, латиница, граммемно опознанные) "
+        "не читают `is_known` вовсе — обе стороны решают их одинаковой "
+        f"питоновской веткой до какого-либо обращения к Rust. Из "
+        f"{stats['new_word_total']} реально дошли до ветки, зависящей от "
+        f"`is_known` из Rust: **{stats['new_word_effective']}**.",
         "",
     ]
     if stats["risky"]:
         lines += [
-            f"**НЕНУЛЕВОЕ число расхождений: {len(stats['risky'])}.** Остановка по "
-            "брифу (шаг 4) — решение о запасном ходе (снимок словаря через "
-            "`build.rs`) принимает заказчик.",
+            f"**НЕНУЛЕВОЕ число расхождений: {len(stats['risky'])} слов на "
+            f"{stats['risky_pairs']} парах из {stats['n_pairs']}.** Остановка по "
+            "брифу (шаг 4, вопрос «на скольких парах») — решение о запасном "
+            "ходе (снимок словаря через `build.rs`) принимает заказчик.",
             "",
             "Пары и слова:",
             "",
@@ -526,8 +594,9 @@ def render_report(stats: dict) -> str:
         # `ru_plural.py`, doc-комментарий модуля), форма не согласуется по
         # one/few/many.
         lines += [
-            f"Расхождений: **0** из {stats['new_word_total']} проверенных слов. "
-            "Условие остановки не сработало.",
+            f"Расхождений: **0** из {stats['new_word_total']} слов, из которых до "
+            f"зависящей от Rust ветки дошли {stats['new_word_effective']}. "
+            "Условие остановки не сработало (0 пар с расхождением).",
             "",
         ]
 
