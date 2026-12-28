@@ -1,11 +1,11 @@
 //! Факт-замок: что из фактов исходника дожило до результата.
 //!
-//! Порт `skills/humanizer-ru/scripts/humanizer_metrics/facts.py` — только
-//! извлечение из ОДНОГО текста (`extract_facts`, `numeric_facts`,
-//! `markup_counts`, `_quotes`); сравнение двух извлечений (`diff_facts`,
-//! `number_swaps`, `FactsDiff`) вне области этой задачи (задача 6 этапа 2).
-//! Второй эталон — `docs/facts.js`; при расхождении выигрывает Python (см.
-//! doc-комментарий модуля в `facts.py`).
+//! Порт `skills/humanizer-ru/scripts/humanizer_metrics/facts.py`: извлечение
+//! из ОДНОГО текста (`extract_facts`, `numeric_facts`, `markup_counts`,
+//! `_quotes`, задача 5 этапа 2) и сравнение двух извлечений (`diff_facts`,
+//! `number_swaps`, `visible_losses`, `facts_verdict`, `FactsDiff`, задача 6
+//! этапа 2). Второй эталон — `docs/facts.js`; при расхождении выигрывает
+//! Python (см. doc-комментарий модуля в `facts.py`).
 //!
 //! Классы фактов (дословно из доккомментария `facts.py`):
 //! - число: значение с сохранением знака, десятичного разделителя, диапазона
@@ -25,9 +25,8 @@
 //! в [`Facts::soft`], но не валят проверку (идиоматичны в русском). Кванторы
 //! утверждения («первый», «впервые», плюс фразы «до сих пор»/«в мире»/«в
 //! России» из `CLAIM_PHRASE_RE`) — в [`Facts::claims`]. Оговорки («обычно»,
-//! «от 5000») — в [`Facts::hedges`]. Все три поля существуют здесь
-//! (интерфейс задачи), но их СРАВНЕНИЕ (что добавилось/пропало между двумя
-//! извлечениями) — задача 6, не эта.
+//! «от 5000») — в [`Facts::hedges`]. СРАВНЕНИЕ этих трёх полей между двумя
+//! извлечениями — [`diff_facts`] (задача 6 этапа 2, ниже).
 //!
 //! # Непортированное место — находка, не подстановка
 //!
@@ -104,9 +103,17 @@
 //! стыке с будущим потребителем — источник молчаливо забытых флагов, как
 //! и у трёх предшественников), `Err` на лукэраунд-паттерне не паникует и не
 //! теряет уже найденное — поиск останавливается на нём, `truncated`
-//! поднимается в `true`, и вызывающий (в конце концов — задача 9, тот же
-//! общий свод, что и у `MarkerScan`/`ReadinessScan`/`ReviewScan`) обязан
-//! прокинуть этот флаг дальше, а не читать только первое поле структуры.
+//! поднимается в `true`.
+//!
+//! Первый уровень свода — [`diff_facts`] (задача 6, ниже): [`FactsDiff::truncated`]
+//! складывает ОДНИМ `|=` ШЕСТЬ флагов, пришедших снизу — [`extract_facts`]
+//! на `before`/`after` (2 — каждый уже несёт в себе `NumericFactsScan`),
+//! [`markup_counts`] на `before`/`after` (2), `review::review_spans` (1) и
+//! внутренний `number_swaps_scan` (1 — сама фолдит `PART_RE` и
+//! [`numeric_facts`] по частям текста). Вызывающий ЭТОГО модуля (в конце
+//! концов — задача 8/9, тот же общий свод, что и у
+//! `MarkerScan`/`ReadinessScan`) обязан прокинуть `FactsDiff::truncated`
+//! дальше, а не читать только `lost`/`added`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -114,13 +121,15 @@ use std::sync::LazyLock;
 use fancy_regex::{Captures, Match, Regex, RegexInput};
 
 use crate::lang::ru::rules::{
-    CLAIM_PHRASE_RE, CLAIM_WORDS, CODE_RE, DAY_KIND, EMPHASIS_RE, FENCE_RE, HARD_NUMERALS,
-    HEDGE_RE, LINE_LEAD_RE, MONTH_RE, NUMBER_RE, QUOTE_MIN_WORDS, QUOTE_RE, SOFT_QUANTITIES,
-    STRUCTURE_RE, TIME_PATTERN, TIME_UNITS, TOKEN_RE, UNIT_RE, URL_RE,
+    ALIASES, CLAIM_PHRASE_RE, CLAIM_WORDS, CODE_RE, DAY_KIND, EMPHASIS_RE, FENCE_RE, HARD_NUMERALS,
+    HEDGE_RE, LINE_LEAD_RE, MONTH_RE, NUMBER_RE, PART_RE, PROBABILITY, QUOTE_MIN_WORDS, QUOTE_RE,
+    SOFT_QUANTITIES, STRUCTURE_RE, TIME_PATTERN, TIME_UNITS, TOKEN_RE, UNIT_LEMMAS, UNIT_RE,
+    URL_RE,
 };
 use crate::markdown::{char_byte_offsets, mask_foreign, GAP};
-use crate::markers::MAX_BACKTRACKS;
-use crate::morphology::{first_parse_grammemes, is_known, normal_form};
+use crate::markers::{Span, MAX_BACKTRACKS};
+use crate::morphology::{first_parse_grammemes, is_known, normal_form, pos};
+use crate::review::{describe_review, review_spans, ReviewSpan};
 use crate::structure::PROPER_TAGS;
 
 /// Паника для паттернов без lookaround/обратных ссылок — `Err` здесь
@@ -170,6 +179,13 @@ static FENCE_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(FENCE_RE));
 static LINE_LEAD_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(LINE_LEAD_RE));
 static TOKEN_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(TOKEN_RE));
 static SENTENCE_BOUNDARY_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(SENTENCE_BOUNDARY_RE));
+static PART_REGEX: LazyLock<Regex> = LazyLock::new(|| compile(PART_RE));
+/// `facts.py: PROBABILITY_HEDGE = re.compile("оговорка:" + PROBABILITY)` — без
+/// `re.IGNORECASE` (строки `оговорка:…` уже в нижнем регистре, см.
+/// [`is_probability_hedge`]). Якоря `^…$` добавлены при компиляции для
+/// `fullmatch`-семантики — тем же приёмом, что [`compile_pair`].
+static PROBABILITY_HEDGE_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| compile(&format!("^оговорка:{PROBABILITY}$")));
 static STRUCTURE_REGEXES: LazyLock<Vec<(&'static str, Regex)>> =
     LazyLock::new(|| STRUCTURE_RE.iter().map(|&(k, p)| (k, compile(p))).collect());
 static EMPHASIS_REGEXES: LazyLock<Vec<(&'static str, Regex)>> =
@@ -334,19 +350,71 @@ fn blank(text: &str, spans: &[(usize, usize)]) -> String {
     out
 }
 
-/// Убирает ограды кода целиком (как `FENCE_RE.sub("", text)` в Python) —
-/// позиции внутри оставшегося текста НЕ сохраняются (ограды просто вырезаны,
-/// не заглушены), как и в Python: `markup_counts`/`_quotes` считают только
-/// количества/содержимое, позициям хоста не нужны.
-fn strip_fences(text: &str) -> String {
+/// Вырезает все совпадения `regex` из `text` целиком — `regex.sub("", text)`
+/// в Python, когда позиции оставшегося текста дальше не нужны (не склейка
+/// байтовых позиций хоста, как у [`blank`]). Общая основа [`strip_fences`] и
+/// [`number_anchors`] (там же, где Python зовёт `LINE_LEAD_RE.sub("", text)`).
+fn remove_matches(regex: &Regex, text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for m in find_all_linear(&FENCE_REGEX, text) {
+    for m in find_all_linear(regex, text) {
         out.push_str(&text[last..m.start()]);
         last = m.end();
     }
     out.push_str(&text[last..]);
     out
+}
+
+/// Убирает ограды кода целиком (как `FENCE_RE.sub("", text)` в Python) —
+/// позиции внутри оставшегося текста НЕ сохраняются (ограды просто вырезаны,
+/// не заглушены), как и в Python: `markup_counts`/`_quotes` считают только
+/// количества/содержимое, позициям хоста не нужны.
+fn strip_fences(text: &str) -> String {
+    remove_matches(&FENCE_REGEX, text)
+}
+
+/// Заменяет каждое совпадение `regex` в `text` ровно одним пробелом —
+/// `regex.sub(" ", text)` в Python. Длина не сохраняется (в отличие от
+/// [`blank`], которая заглушает посимвольно ради байтовых позиций
+/// [`extract_facts`]): единственный вызывающий, [`number_anchors`], делит
+/// результат на части и ищет в них слова/числа, а не байтовые смещения
+/// хоста.
+fn replace_with_space(regex: &Regex, text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for m in find_all_linear(regex, text) {
+        out.push_str(&text[last..m.start()]);
+        out.push(' ');
+        last = m.end();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// `re.split(PART_RE, text)` без групп — части МЕЖДУ совпадениями, как
+/// `facts.py:_number_anchors`. `PART_RE` несёт лукэраунд (`(?!\d)`,
+/// `(?=\s|$)`, см. doc-комментарий модуля, «Предел возвратов»): на `Err`
+/// деление честно останавливается на уже найденном (последним куском идёт
+/// весь непросмотренный хвост текста — та же идея, что в Python `re.split`
+/// отдал бы, не дойдя до конца), вторым элементом — флаг усечения, как у
+/// [`find_all_fallible`].
+fn split_fallible<'t>(regex: &Regex, text: &'t str) -> (Vec<&'t str>, bool) {
+    let mut parts = Vec::new();
+    let mut last = 0;
+    for found in regex.find_iter(text) {
+        match found {
+            Ok(m) => {
+                parts.push(&text[last..m.start()]);
+                last = m.end();
+            }
+            Err(_) => {
+                parts.push(&text[last..]);
+                return (parts, true);
+            }
+        }
+    }
+    parts.push(&text[last..]);
+    (parts, false)
 }
 
 /// Нормализованный URL — `facts.py`: `re.sub(r"^https?://(?:www\.)?", "",
@@ -747,6 +815,423 @@ pub fn extract_facts(text: &str) -> FactsScan {
 
     FactsScan {
         facts: f,
+        truncated,
+    }
+}
+
+// ---------------------------------------------------------------------
+// Задача 6 этапа 2: сравнение двух извлечений. Всё ниже — порт
+// `facts.py:_alias_covered`/`_anchors`/`_number_anchors`/`number_swaps`/
+// `diff_facts`/`visible_losses`/`facts_verdict`.
+// ---------------------------------------------------------------------
+
+/// Одна сущность под разными именами не считается новым фактом —
+/// `facts.py:_alias_covered`. `fact` без префикса `"имя:"` никогда не
+/// покрыт (как и в Python: `if not fact.startswith("имя:"): return False`).
+fn alias_covered(fact: &str, before_words: &HashSet<String>) -> bool {
+    let Some(name) = fact.strip_prefix("имя:") else {
+        return false;
+    };
+    ALIASES
+        .iter()
+        .find(|&&(n, _)| n == name)
+        .is_some_and(|&(_, aliases)| aliases.iter().any(|a| before_words.contains(*a)))
+}
+
+/// Опора части текста при одном числе — `facts.py:_anchors`: латиница,
+/// незнакомые словарю слова и существительные (по первому разбору) — минус
+/// лексика единиц (`UNIT_LEMMAS`): единицы не опора, они ходят вместе с
+/// числом и в перечислении общие. `TOKEN_RE` без lookaround (см.
+/// doc-комментарий модуля) — `find_all_linear` безопасен.
+fn anchors(part: &str) -> HashSet<String> {
+    let mut result = HashSet::new();
+    for m in find_all_linear(&TOKEN_REGEX, part) {
+        let tok = m.as_str();
+        if tok.starts_with(char::is_numeric) {
+            continue;
+        }
+        let lower = tok.to_lowercase();
+        if tok.is_ascii() || !is_known(&lower) || pos(&lower) == "NOUN" {
+            result.insert(normal_form(&lower).replace('ё', "е"));
+        }
+    }
+    for lemma in UNIT_LEMMAS {
+        result.remove(*lemma);
+    }
+    result
+}
+
+/// Опоры чисел, встречающихся в тексте один раз и одни в своей части —
+/// `facts.py:_number_anchors`. `LINE_LEAD_RE`/`CODE_RE`/`URL_RE` здесь без
+/// lookaround (см. doc-комментарий модуля) — `remove_matches`/
+/// `replace_with_space` (оба через `find_all_linear`) безопасны. Второй
+/// элемент — честный флаг усечения, сложенный ОДНИМ `|=` из [`PART_REGEX`]
+/// (деление на части) и [`numeric_facts`] на каждой части.
+fn number_anchors(text: &str) -> (HashMap<String, HashSet<String>>, bool) {
+    let mut truncated = false;
+    let leaded = remove_matches(&LINE_LEAD_REGEX, text);
+    let coded = replace_with_space(&CODE_REGEX, &leaded);
+    let body = replace_with_space(&URL_REGEX, &coded);
+
+    let (parts, trunc) = split_fallible(&PART_REGEX, &body);
+    truncated |= trunc;
+
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut alone: HashMap<String, HashSet<String>> = HashMap::new();
+    for part in &parts {
+        let scan = numeric_facts(part);
+        truncated |= scan.truncated;
+        let numbers: Vec<String> = scan
+            .facts
+            .keys()
+            .filter_map(|k| k.strip_prefix("число:"))
+            .map(str::to_string)
+            .collect();
+        for n in &numbers {
+            *seen.entry(n.clone()).or_insert(0) += 1;
+        }
+        if numbers.len() == 1 {
+            alone.insert(numbers[0].clone(), anchors(part));
+        }
+    }
+    let result = alone
+        .into_iter()
+        .filter(|(n, _)| seen.get(n) == Some(&1))
+        .collect();
+    (result, truncated)
+}
+
+/// [`number_swaps`] вместе с флагом усечения — используется [`diff_facts`],
+/// которой нужен и список, и флаг (шестой из шести, см. doc-комментарий
+/// модуля и [`diff_facts`]). Публичная [`number_swaps`] отдаёт только
+/// список — тем же контрактом, что Python-эталон (там усечения не бывает
+/// вовсе, `facts.py:number_swaps`).
+fn number_swaps_scan(before: &str, after: &str) -> (Vec<String>, bool) {
+    let (b, trunc_b) = number_anchors(before);
+    let (a, trunc_a) = number_anchors(after);
+    let truncated = trunc_b | trunc_a;
+
+    let mut common: Vec<String> = b.keys().filter(|k| a.contains_key(*k)).cloned().collect();
+    common.sort();
+
+    let mut moved: HashMap<String, String> = HashMap::new();
+    for x in &common {
+        for y in &common {
+            if x == y {
+                continue;
+            }
+            let bx = &b[x];
+            let by = &b[y];
+            let own: HashSet<&String> = bx.difference(by).collect();
+            if own.is_empty() {
+                continue;
+            }
+            let other: HashSet<&String> = by.difference(bx).collect();
+            let ax = &a[x];
+            if own.iter().any(|w| ax.contains(w.as_str())) {
+                continue;
+            }
+            if other.iter().any(|w| ax.contains(w.as_str())) {
+                moved.insert(x.clone(), y.clone());
+                break;
+            }
+        }
+    }
+
+    let mut pairs: HashSet<String> = HashSet::new();
+    for (x, y) in &moved {
+        if moved.contains_key(y) {
+            let mut pair = [x.clone(), y.clone()];
+            pair.sort();
+            pairs.insert(pair.join(" и "));
+        }
+    }
+    let mut result: Vec<String> = pairs.into_iter().collect();
+    result.sort();
+    (result, truncated)
+}
+
+/// Пары чисел, обменявшихся опорами между `before` и `after` —
+/// `facts.py:number_swaps`. Сдвиг только одного числа не считается: его
+/// чаще всего даёт перефразировка, а не подмена.
+pub fn number_swaps(before: &str, after: &str) -> Vec<String> {
+    number_swaps_scan(before, after).0
+}
+
+/// `оговорка:…` — снятая оговорка ВОЗМОЖНОСТИ (не любая) —
+/// `facts.py: PROBABILITY_HEDGE.fullmatch(x)`. Пattern несёт лукэраунд,
+/// унаследованный от `PROBABILITY` (`(?!\s+показаться\b)`), но проверяется
+/// не на произвольном тексте хоста, а на уже канонизированном ключе
+/// оговорки, который сама [`extract_facts`] складывает в несколько слов
+/// (`"может"`, `"вероятно"`, `"скорее всего"`, `"предположительно"`, …) —
+/// без вложенных квантификаторов длина заведомо мала, `Err` здесь не
+/// наблюдался и не ожидается. На `Err` — считаем «не возможность»
+/// (`unwrap_or(false)`): это КОНСЕРВАТИВНЕЕ Python (там `Err` структурно не
+/// бывает), не седьмой флаг усечения сверх шести [`FactsDiff::truncated`] — и
+/// не делает сторож мягче: хедж при этом остаётся В СПИСКЕ потерь, а не
+/// тихо исчезает.
+fn is_probability_hedge(hedge: &str) -> bool {
+    PROBABILITY_HEDGE_REGEX.is_match(hedge).unwrap_or(false)
+}
+
+/// Сравнение «было/стало» — `facts.py:FactsDiff`. Поля дословно те же, что
+/// у Python-датакласса. `review`/`ok`/`requires_review`/`status` — методы
+/// (Rust не умеет в `@property`), а не поля.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct FactsDiff {
+    /// Были в `before`, пропали в `after`.
+    pub lost: Vec<String>,
+    /// Появились в `after`, в `before` не было.
+    pub added: Vec<String>,
+    /// Жёстких фактов `before`, доживших до `after`.
+    pub kept: usize,
+    pub soft_added: Vec<String>,
+    /// Кванторы-утверждения, которых в `before` не было.
+    pub claims_added: Vec<String>,
+    /// Снятое выделение — только предупреждение.
+    pub emphasis_lost: Vec<String>,
+    /// Числа обменялись опорами — только предупреждение.
+    pub swapped: Vec<String>,
+    pub review_spans: Vec<ReviewSpan>,
+    /// Сложены ОДНИМ `|=` шесть флагов усечения снизу — [`extract_facts`] на
+    /// каждой стороне, [`markup_counts`] на каждой стороне, [`review_spans`]
+    /// и внутренняя `number_swaps_scan` (сама фолдит `PART_RE` и
+    /// [`numeric_facts`] по частям) — см. doc-комментарий модуля, «Предел
+    /// возвратов», и [`diff_facts`]. Усечение на одном источнике не
+    /// затирается следующим чистым.
+    pub truncated: bool,
+}
+
+impl FactsDiff {
+    /// Жёсткая грань факт-замка — РОВНО `added.is_empty()`, ничего больше
+    /// (`facts.py:FactsDiff.ok`, строки 195-196). Анти-цель задачи:
+    /// потери, обмены чисел, кванторы и спаны ревью сюда НЕ входят — это
+    /// сделало бы сторож либо строже, либо мягче оригинала.
+    pub fn ok(&self) -> bool {
+        self.added.is_empty()
+    }
+
+    /// Любое из семи — сигнал «посмотри глазами», не жёсткий провал —
+    /// `facts.py:FactsDiff.requires_review`.
+    pub fn requires_review(&self) -> bool {
+        !self.lost.is_empty()
+            || !self.added.is_empty()
+            || !self.claims_added.is_empty()
+            || !self.swapped.is_empty()
+            || !self.soft_added.is_empty()
+            || !self.emphasis_lost.is_empty()
+            || !self.review_spans.is_empty()
+    }
+
+    /// `facts.py:FactsDiff.as_dict`, ключ `"status"`.
+    pub fn status(&self) -> &'static str {
+        if self.requires_review() {
+            "review_required"
+        } else {
+            "no_detected_changes"
+        }
+    }
+
+    /// Подсказки редактору по спанам ревью, кроме длительностей — те уже
+    /// показаны в `lost`/`added` — `facts.py:FactsDiff.review`.
+    pub fn review(&self) -> Vec<String> {
+        self.review_spans
+            .iter()
+            .filter(|item| item.kind != "длительность")
+            .map(describe_review)
+            .collect()
+    }
+}
+
+/// В тексте отчёта снятая оговорка-возможность уже показана с контекстом —
+/// `facts.py:visible_losses`. У Python-спанов `REVIEW_RULES` (не
+/// контекстных) `side == "before"` ровно когда вхождений на стороне
+/// «исходник» было БОЛЬШЕ, чем на «правке» (`review.rs::review_spans`
+/// выбирает `side` тем же способом) — у [`ReviewSpan`] своего поля `side`
+/// нет (находка задачи 4: ни один из семи контекстных видов в нём не
+/// нуждался), но для вида «возможность» (всегда из `REVIEW_RULES`, не из
+/// контекстных) эквивалент `before > after` точен.
+pub fn visible_losses(lost: &[String], spans: &[ReviewSpan]) -> Vec<String> {
+    let probability_before = spans
+        .iter()
+        .any(|h| h.kind == "возможность" && h.before > h.after);
+    if probability_before {
+        lost.iter()
+            .filter(|x| !is_probability_hedge(x))
+            .cloned()
+            .collect()
+    } else {
+        lost.to_vec()
+    }
+}
+
+const VERDICT_SCOPE: &str =
+    "Смысл, единицы вне словаря и связь чисел с утверждениями требуют ручной сверки.";
+
+/// Итоговая строка для хоста — `facts.py:facts_verdict`.
+pub fn facts_verdict(d: &FactsDiff) -> String {
+    if !d.added.is_empty() {
+        return format!(
+            "⚠ появились элементы, которых нет в исходнике: {}. {VERDICT_SCOPE}",
+            d.added.len()
+        );
+    }
+    if !d.swapped.is_empty() {
+        return format!(
+            "⚠ числа могли поменяться местами: {}. {VERDICT_SCOPE}",
+            d.swapped.len()
+        );
+    }
+    if !d.lost.is_empty() {
+        return format!(
+            "⚠ потеряно элементов исходника: {}. Проверьте, намеренно ли. {VERDICT_SCOPE}",
+            d.lost.len()
+        );
+    }
+    if !d.review_spans.is_empty() {
+        return format!("⚠ изменились условия или связи между утверждениями. {VERDICT_SCOPE}");
+    }
+    if !d.claims_added.is_empty() || !d.soft_added.is_empty() || !d.emphasis_lost.is_empty() {
+        return format!("⚠ появились кванторы или количества; проверьте контекст. {VERDICT_SCOPE}");
+    }
+    format!(
+        "Совпало извлечённых элементов: {}; изменений в них не найдено. {VERDICT_SCOPE}",
+        d.kept
+    )
+}
+
+/// Сравнение «было/стало» — `facts.py:diff_facts`. `truncated` складывает
+/// ШЕСТЬ источников одним `|=` (см. doc-комментарий модуля и
+/// [`FactsDiff::truncated`]): [`extract_facts`] на `before`/`after` (2),
+/// [`markup_counts`] на `before`/`after` (2), [`review_spans`] (1) и
+/// внутренняя `number_swaps_scan` (1).
+pub fn diff_facts(before: &str, after: &str) -> FactsDiff {
+    let before_scan = extract_facts(before);
+    let after_scan = extract_facts(after);
+    let b = &before_scan.facts;
+    let a = &after_scan.facts;
+    let mut truncated = before_scan.truncated;
+    truncated |= after_scan.truncated;
+
+    // Снятая оговорка-возможность не в потерях, если в "after" остался
+    // синоним (facts.py:382-384): "может" -> "вероятно" не информативная
+    // потеря, "может" -> ничего — информативная.
+    let mut hedges_lost: HashSet<String> = b.hedges.difference(&a.hedges).cloned().collect();
+    if a.hedges.iter().any(|x| is_probability_hedge(x)) {
+        hedges_lost.retain(|x| !is_probability_hedge(x));
+    }
+
+    let mut lost: Vec<String> = b.hard.difference(&a.hard).cloned().collect();
+    lost.sort();
+    let mut claims_lost: Vec<String> = b.claims.difference(&a.claims).cloned().collect();
+    claims_lost.sort();
+    lost.extend(claims_lost);
+    let mut hedges_lost_sorted: Vec<String> = hedges_lost.into_iter().collect();
+    hedges_lost_sorted.sort();
+    lost.extend(hedges_lost_sorted);
+
+    let qb = quotes(before);
+    let qa = quotes(after);
+    let mut quote_lost: Vec<String> = qb
+        .difference(&qa)
+        .map(|q| format!("цитата:«{q}»"))
+        .collect();
+    quote_lost.sort();
+    lost.extend(quote_lost);
+
+    // Порядок — порядок STRUCTURE_RE/EMPHASIS_RE (как итерация Python-словаря
+    // по вставке), НЕ алфавитный: facts.py:389-390.
+    let before_markup = markup_counts(before);
+    let after_markup = markup_counts(after);
+    truncated |= before_markup.truncated;
+    truncated |= after_markup.truncated;
+    for &(label, _) in STRUCTURE_RE {
+        let bk = before_markup.structure[label];
+        let ak = after_markup.structure[label];
+        if ak < bk {
+            lost.push(format!("разметка:{label} {bk}→{ak}"));
+        }
+    }
+
+    let mut emphasis_lost = Vec::new();
+    for &(label, _) in EMPHASIS_RE {
+        let bk = before_markup.emphasis[label];
+        let ak = after_markup.emphasis[label];
+        if ak < bk {
+            emphasis_lost.push(format!("выделение:{label} {bk}→{ak}"));
+        }
+    }
+
+    let mut added: Vec<String> = a
+        .hard
+        .difference(&b.hard)
+        .filter(|x| !alias_covered(x, &b.words))
+        .cloned()
+        .collect();
+    added.sort();
+
+    let mut claims_added: Vec<String> = a.claims.difference(&b.claims).cloned().collect();
+    claims_added.sort();
+    let mut quote_added: Vec<String> = qa
+        .difference(&qb)
+        .map(|q| format!("цитата:«{q}»"))
+        .collect();
+    quote_added.sort();
+    claims_added.extend(quote_added);
+
+    let mut soft_added: Vec<String> = a.soft.difference(&b.soft).cloned().collect();
+    soft_added.sort();
+
+    let kept = b.hard.intersection(&a.hard).count();
+
+    let review_scan = review_spans(before, after);
+    truncated |= review_scan.truncated;
+    let mut spans = review_scan.spans;
+
+    // Длительности, пропавшие/появившиеся без пары на другой стороне —
+    // facts.py:393-397. Порядок внутри каждой стороны — по позиции начала
+    // (Python проходит dict в порядке вставки numeric_facts — позиционном);
+    // HashMap::iter() такого порядка не даёт, сортируем явно.
+    let mut before_durations: Vec<(&String, &(usize, usize))> = b.durations.iter().collect();
+    before_durations.sort_by_key(|&(_, &(start, _))| start);
+    for (key, &(start, end)) in before_durations {
+        if !a.durations.contains_key(key) {
+            spans.push(ReviewSpan {
+                kind: "длительность".to_string(),
+                text: before[start..end].to_string(),
+                span: Span { start, end },
+                before: 1,
+                after: 0,
+            });
+        }
+    }
+    let mut after_durations: Vec<(&String, &(usize, usize))> = a.durations.iter().collect();
+    after_durations.sort_by_key(|&(_, &(start, _))| start);
+    for (key, &(start, end)) in after_durations {
+        if !b.durations.contains_key(key) {
+            spans.push(ReviewSpan {
+                kind: "длительность".to_string(),
+                text: after[start..end].to_string(),
+                span: Span { start, end },
+                before: 0,
+                after: 1,
+            });
+        }
+    }
+
+    let (swapped, swap_trunc) = number_swaps_scan(before, after);
+    truncated |= swap_trunc;
+
+    FactsDiff {
+        lost,
+        added,
+        kept,
+        soft_added,
+        claims_added,
+        emphasis_lost,
+        swapped,
+        review_spans: spans,
         truncated,
     }
 }

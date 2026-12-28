@@ -79,6 +79,8 @@ mod scanner {
     use crate::structure::{structure_stats, StructureStats};
 
     #[cfg(feature = "morphology")]
+    use crate::facts::FactsDiff;
+    #[cfg(feature = "morphology")]
     use crate::morphology::{morph_stats, MorphStats};
 
     /// Предупреждение об усечении списка попаданий. В Python такого нет и быть
@@ -351,6 +353,17 @@ mod scanner {
                 warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
                 unmeasured,
             }
+        }
+
+        /// Факт-замок между двумя версиями текста — `facts::diff_facts`
+        /// (задача 6 этапа 2). Отдельная точка входа, а не часть
+        /// [`Scanner::scan`]: сравнение нужно хосту ТОЛЬКО когда есть
+        /// вторая версия текста (правка модели), а не на каждом прогоне.
+        /// Статики модулей `facts`/`review` прогреваются сами при первом
+        /// обращении (как и везде в крейте) — [`Scanner::ru`] их не трогает.
+        #[cfg(feature = "morphology")]
+        pub fn diff_facts(&self, before: &str, after: &str) -> FactsDiff {
+            crate::facts::diff_facts(before, after)
         }
     }
 
