@@ -41,17 +41,35 @@ jobs:
       contents: write
     outputs:
       ref: ${{ steps.tag.outputs.ref }}
+      sha: ${{ steps.tag.outputs.sha }}
     steps:
       # Тег идёт через env и проверяется: подстановка ${{ }} прямо в run
       # исполнила бы всё, что введено в поле workflow_dispatch.
-      - name: Определить тег
+      #
+      # Тег разрешается в КОММИТ, и дальше все четыре задания матрицы берут
+      # именно его. Две причины. Первая: `ref: v1.2.3` неоднозначен — ветка с
+      # таким же именем перебила бы тег, а чтение пространства refs/tags/ не
+      # оставляет выбора. Вторая: если тег подвинут посреди прогона, четыре
+      # бинаря собрались бы из разного кода и легли бы в один релиз.
+      # Запрос в git/ref/tags/ заодно проверяет, что тег вообще существует,
+      # на обоих путях — и когда релиз создаётся, и когда он уже есть.
+      - name: Определить тег и коммит
         id: tag
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           REF: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "тег не похож на vX.Y.Z: $REF" >&2; exit 1; }
+          read -r kind obj < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$REF" \
+            --jq '.object.type + " " + .object.sha')
+          # Аннотированный тег указывает на объект тега, а не на коммит.
+          if [ "$kind" = tag ]; then
+            obj=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj" --jq '.object.sha')
+          fi
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "sha=$obj" >> "$GITHUB_OUTPUT"
+          echo "тег $REF -> коммит $obj"
 
       # --verify-tag: не создавать релиз под тег, которого в репозитории нет.
       # Без него опечатка в поле workflow_dispatch родила бы релиз-призрак.
@@ -87,14 +105,18 @@ jobs:
     env:
       REF: ${{ needs.ensure-release.outputs.ref }}
     steps:
-      # ref: собираем РОВНО код тега, а не код ветки, с которой запустили
-      # воркфлоу. persist-credentials: false — токен не остаётся в .git/config,
-      # где его прочитал бы любой build-скрипт зависимости (а `cargo build`
-      # исполняет чужой код). GH_TOKEN появляется только на шаге выгрузки, уже
-      # после сборки, поэтому сборочные скрипты учётных данных не видят вовсе.
+      # ref: коммит, разрешённый из тега в ensure-release, — не имя тега и не
+      # код ветки, с которой запустили воркфлоу. Голый SHA однозначен по
+      # построению, и все четыре задания берут один и тот же.
+      #
+      # persist-credentials: false — токен не остаётся в .git/config, где его
+      # прочитал бы любой build-скрипт зависимости (а `cargo build` исполняет
+      # чужой код). GH_TOKEN появляется только на шаге выгрузки, уже после
+      # сборки, поэтому сборочные скрипты учётных данных не видят вовсе: права
+      # джобы описывают, что мог бы сделать токен, а не что доступно сборке.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.ensure-release.outputs.ref }}
+          ref: ${{ needs.ensure-release.outputs.sha }}
           persist-credentials: false
 
       - name: Цель сборки в toolchain
