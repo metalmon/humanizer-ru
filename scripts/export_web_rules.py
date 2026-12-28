@@ -239,6 +239,17 @@ def pattern_flags(p: re.Pattern) -> str:
     return out
 
 
+# Каждый вызов rust_pattern() добавляет сюда свой результат — ровно те
+# строки, что реально печатаются в rules.rs как регекс (а не как фраза или
+# фрагмент). build_rust() очищает список в начале и забирает копию в конце
+# своего литерала (решение ревью задачи 2: постоянный Rust-тест обходит
+# результат через сгенерированную константу ALL_PATTERNS, а не через
+# хардкоженный в тесте список имён — тогда новый вызов rust_pattern() в
+# любом будущем расширении генератора сам попадает под компиляционную
+# проверку, вместо списка, который забудут пополнить).
+ALL_RUST_PATTERNS: list[str] = []
+
+
 def rust_pattern(pattern: str, flags: str = "i") -> str:
     """(?flags) в начало и \\n -> \\r?\\n вне символьных классов [...] — только
     для РЕГЕКСОВ. Литеральные фразы (MarkerKind::Literal) через эту функцию
@@ -291,7 +302,9 @@ def rust_pattern(pattern: str, flags: str = "i") -> str:
         out.append(c)
         i += 1
     prefix = f"(?{flags})" if flags else ""
-    return prefix + "".join(out)
+    result = prefix + "".join(out)
+    ALL_RUST_PATTERNS.append(result)
+    return result
 
 
 # rustc отказывается компилировать литерал (в том числе raw-строку — там
@@ -363,6 +376,10 @@ def build_rust() -> dict:
     пользуются задачи 3-6 того же этапа. PROPER_TAGS не печатается: пять тегов
     OpenCorpora уже объявлены руками в structure.rs (словарная зависимость,
     не калибровка проекта), а не второй копией того же текста."""
+    # Очищаем перед сборкой: build_rust() может быть вызван несколько раз за
+    # один процесс (test_export_rust.py зовёт его из разных проверок), и без
+    # очистки ALL_RUST_PATTERNS накапливал бы дубликаты между вызовами.
+    ALL_RUST_PATTERNS.clear()
     return {
         "hard_bans": [(n, rust_pattern(p)) for n, p in markers.HARD_BANS],
         "markers": rust_markers(),
@@ -492,6 +509,13 @@ def build_rust() -> dict:
                 "NOUN": sorted(morphology._NOUN),
             },
         },
+        # Снимок ALL_RUST_PATTERNS ПОСЛЕ всех вызовов rust_pattern() выше в
+        # этом же литерале (ключ печатается последним, словарь Python
+        # вычисляет значения строго по порядку написания) — решение ревью
+        # задачи 2: постоянный Rust-тест (rules_patterns_compile.rs)
+        # компилирует через fancy-regex именно этот список, а не
+        # хардкоженный в тесте перечень имён констант.
+        "all_patterns": list(ALL_RUST_PATTERNS),
     }
 
 
@@ -598,6 +622,18 @@ def render_rust() -> str:
 
     lines.append(f"pub const NON_RUSSIAN_SHARE: f64 = {data['non_russian_share']!r};\n")
     lines.append(f"pub const NON_RUSSIAN_WARNING: &str = {rust_str(data['non_russian_warning'])};\n\n")
+
+    # Каждый регекс, напечатанный выше (старые группы этапа 1 и факт-замок
+    # задачи 2) — ровно как он попал в rules.rs, флаги уже внутри строки.
+    # Постоянный тест rust/humanizer-core/tests/rules_patterns_compile.rs
+    # обходит эту константу и компилирует каждую строку в fancy-regex: новый
+    # вызов rust_pattern() в будущей правке генератора сам окажется здесь,
+    # без отдельного списка имён, который забудут пополнить.
+    lines.append(
+        "/// Каждый паттерн, напечатанный этим генератором (строка уже несёт свои\n"
+        "/// флаги) — для rust/humanizer-core/tests/rules_patterns_compile.rs.\n"
+    )
+    str_list("ALL_PATTERNS", data["all_patterns"])
 
     for mod_name, consts in data["modules"].items():
         lines.append(f"pub mod {mod_name} {{\n")

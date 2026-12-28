@@ -70,8 +70,14 @@ REPEATS_KEY_TO_RUST = {
 }
 # Сверх групп JS-экспорта (решение 2 брифа задачи 2): значения, которые
 # docs/scan.js и docs/hints.js прописывают руками, а Rust нужны как данные.
+# ALL_PATTERNS — не калибровка из Python, а внутренняя бухгалтерия самого
+# генератора (решение ревью задачи 2 этапа 2): снимок каждого вызова
+# rust_pattern(), по которому rust/humanizer-core/tests/rules_patterns_compile.rs
+# компилирует весь каталог в fancy-regex. Присутствие в этом списке не даёт
+# полноты её СОСТАВА (это делает сам Rust-тест), только то, что константа не
+# потерялась целиком.
 EXTRA_RUST_NAMES = ("NON_RUSSIAN_SHARE", "NON_RUSSIAN_WARNING", "NOMINAL_SUFFIXES", "VERBAL", "NOUN",
-                     "READINESS_LINK_DEFINITION")
+                     "READINESS_LINK_DEFINITION", "ALL_PATTERNS")
 
 
 def check_rust_export_matches_source() -> None:
@@ -131,7 +137,15 @@ def check_facts_lock_names_are_exported() -> None:
     множества, так что новый ключ/лемма/алиас в Python попадёт в свежий
     экспорт сам, без правки `export_web_rules.py`, и `--rust --check`
     расходится, если rules.rs не перегенерирован. Эта проверка — что сама
-    константа как таковая не потерялась."""
+    константа как таковая не потерялась.
+
+    Предел (minor, ревью задачи 2 этапа 2, вне скоупа задачи, тот же стиль,
+    что уже заведён в этапе 1 у `SCORE_KEY_TO_RUST`/`REPEATS_KEY_TO_RUST`
+    выше): `FACTS_LOCK_NAMES` — зашитый кортеж, а не обход пространства имён
+    Python. Он ловит имя, выпавшее из генератора, но НЕ ловит новую
+    константу, которую завели в facts.py/editorial.py/context_review.py и
+    не внесли ни сюда, ни в сам генератор — такую находит только код-ревью,
+    не этот тест."""
     check(RULES_RS.exists(), f"нет {RULES_RS} — запустите python scripts/export_web_rules.py --rust")
     rust_src = RULES_RS.read_text(encoding="utf-8")
     for name in FACTS_LOCK_NAMES:
