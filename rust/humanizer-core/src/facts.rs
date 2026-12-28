@@ -980,6 +980,16 @@ fn number_swaps_scan(before: &str, after: &str) -> (Vec<String>, bool) {
 /// перечислимый набор из четырёх строк). Поэтому `Err` здесь не
 /// ПРЕДСТАВИМ, а не просто «не наблюдался»: паникуем, как и остальные
 /// паттерны этого модуля без доказанной структурной возможности `Err`.
+///
+/// У функции РОВНО два вызывающих, и довод об ограниченности домена обязан
+/// держаться у ОБОИХ (ревью задачи 6, Important 1, второй круг: первая
+/// версия проверяла только путь [`diff_facts`] → `a.hedges`, но
+/// [`visible_losses`] была публичной и принимала `lost: &[String]` —
+/// произвольный срез, собранный вызывающим В ОБХОД канонизации, а значит и
+/// в обход этого самого домена). Теперь [`visible_losses`] берёт
+/// `&FactsDiff` (конструируется только [`diff_facts`], см.
+/// `FactsDiff::non_exhaustive` в доккомментарии структуры) — оба вызывающих
+/// получают строки из одного и того же канонизированного источника.
 fn is_probability_hedge(hedge: &str) -> bool {
     PROBABILITY_HEDGE_REGEX
         .is_match(hedge)
@@ -989,8 +999,20 @@ fn is_probability_hedge(hedge: &str) -> bool {
 /// Сравнение «было/стало» — `facts.py:FactsDiff`. Поля дословно те же, что
 /// у Python-датакласса. `review`/`ok`/`requires_review`/`status` — методы
 /// (Rust не умеет в `@property`), а не поля.
+///
+/// `#[non_exhaustive]`: единственный конструктор — [`diff_facts`] (сама
+/// внутри `facts.rs`, вне действия атрибута). Без этого поля, оставаясь
+/// `pub` для чтения, разрешали бы ЛЮБОМУ внешнему крейту собрать
+/// `FactsDiff { lost: vec![…], .. }` литералом в обход [`extract_facts`] —
+/// а значит и в обход канонизации, на которой держится структурный довод
+/// `is_probability_hedge` (ревью задачи 6, Important 1, второй круг):
+/// `visible_losses` берёт `&FactsDiff`, но без `#[non_exhaustive]` это
+/// осталось бы ограничением по соглашению, а не по типам. Эта правка — поверх
+/// прямого указания ревью, не часть его буквального текста; названа явно в
+/// отчёте задачи.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct FactsDiff {
     /// Были в `before`, пропали в `after`.
     pub lost: Vec<String>,
@@ -1064,17 +1086,31 @@ impl FactsDiff {
 /// нет (находка задачи 4: ни один из семи контекстных видов в нём не
 /// нуждался), но для вида «возможность» (всегда из `REVIEW_RULES`, не из
 /// контекстных) эквивалент `before > after` точен.
-pub fn visible_losses(lost: &[String], spans: &[ReviewSpan]) -> Vec<String> {
-    let probability_before = spans
+///
+/// Берёт `&FactsDiff` целиком, а не `lost: &[String]` + `spans:
+/// &[ReviewSpan]` по отдельности (сигнатура брифа задачи 6; изменена ревью,
+/// второй круг, Important 1): `lost`/`review_spans`, пришедшие полями
+/// ОДНОГО [`FactsDiff`], по построению несут только канонизированные
+/// `"оговорка:…"`-строки [`extract_facts`] — ровно на этом стоит `.expect()`
+/// у `is_probability_hedge`. С парой разрозненных срезов вызывающий мог
+/// передать вместо `lost` любой `Vec<String>` (например, отфильтрованный
+/// или собранный вручную) — обойдя канонизацию, а с ней и границу, на
+/// которую опирается `is_probability_hedge`. `FactsDiff` не конструируется
+/// вне [`diff_facts`] (см. его `#[non_exhaustive]`), так что здесь дыры не
+/// остаётся не только по соглашению, а по типам.
+pub fn visible_losses(diff: &FactsDiff) -> Vec<String> {
+    let probability_before = diff
+        .review_spans
         .iter()
         .any(|h| h.kind == "возможность" && h.before > h.after);
     if probability_before {
-        lost.iter()
+        diff.lost
+            .iter()
             .filter(|x| !is_probability_hedge(x))
             .cloned()
             .collect()
     } else {
-        lost.to_vec()
+        diff.lost.clone()
     }
 }
 
