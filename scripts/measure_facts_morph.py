@@ -644,7 +644,28 @@ def main() -> int:
     stats = measure(pairs, binary, tmp_root)
 
     report = render_report(stats)
-    args.report.write_text(report, encoding="utf-8")
+    # Раздел задачи 7 (гейт паритета на парах) ведётся руками и живёт в том
+    # же файле ВЫШЕ этого заголовка — перегенерация обязана его сохранить,
+    # иначе повторный прогон молча стёр бы раздел задачи 7 вместе с тем,
+    # что в нём записано (та же защита, что `generate_morphology_report`
+    # уже делает для `rust/PARITY.md` — гигиена, найденная при работе над
+    # задачей 8 этапа 2, почему это не в коммите задачи 8: ортогонально её
+    # содержательной правке, чинится отдельно, чтобы ревью отличало одно
+    # от другого).
+    head = ""
+    if args.report.exists():
+        existing = args.report.read_text(encoding="utf-8")
+        marker = report.split("\n", 1)[0]
+        if marker not in existing:
+            # Молчаливая подстановка пустого head стёрла бы раздел задачи 7
+            # вместе с его содержимым — тот самый класс тихой потери,
+            # который этот проект ловит везде. Лучше упасть.
+            raise SystemExit(
+                f"[measure-facts] ✗ в {args.report} не найден заголовок {marker!r}: "
+                "перегенерация стёрла бы разделы, которые ведутся руками"
+            )
+        head = existing[: existing.index(marker)]
+    args.report.write_text(head + report, encoding="utf-8")
     print(f"[measure-facts] отчёт записан: {args.report}")
 
     if stats["risky"]:
