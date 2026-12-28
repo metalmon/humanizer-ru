@@ -14,6 +14,11 @@ name: release-binaries
 #
 # Сторонних экшенов не добавляем: репозиторий пинит каждый экшен по SHA, а `gh`
 # предустановлен на всех раннерах, поэтому выгрузка идёт им.
+#
+# Приёмы работы с тегом и правами — те же, что в publish-npm.yml: тег через env
+# с проверкой формата, checkout ПО ТЕГУ, `persist-credentials: false`, права на
+# уровне джобы. Иначе выгрузка по workflow_dispatch собрала бы код ветки и
+# приложила его ассетом к релизу чужого тега.
 
 on:
   push:
@@ -25,25 +30,38 @@ on:
         required: true
 
 permissions:
-  contents: write
-
-env:
-  TAG: ${{ inputs.tag || github.ref_name }}
+  contents: read
 
 jobs:
   # Отдельной джобой ДО матрицы, иначе четыре параллельных задания гонялись бы
   # за право создать релиз и двое могли бы создать его дважды.
   ensure-release:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      ref: ${{ steps.tag.outputs.ref }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Тег идёт через env и проверяется: подстановка ${{ }} прямо в run
+      # исполнила бы всё, что введено в поле workflow_dispatch.
+      - name: Определить тег
+        id: tag
+        shell: bash
+        env:
+          REF: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "тег не похож на vX.Y.Z: $REF" >&2; exit 1; }
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
 
+      # --verify-tag: не создавать релиз под тег, которого в репозитории нет.
+      # Без него опечатка в поле workflow_dispatch родила бы релиз-призрак.
       - name: Релиз под тег существует (создать, если его ещё нет)
         env:
           GH_TOKEN: ${{ github.token }}
+          REF: ${{ steps.tag.outputs.ref }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release view "$REF" >/dev/null 2>&1 \
+            || gh release create "$REF" --verify-tag --title "$REF" --generate-notes
 
   build:
     needs: ensure-release
@@ -64,8 +82,20 @@ jobs:
           - os: macos-14
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    env:
+      REF: ${{ needs.ensure-release.outputs.ref }}
     steps:
+      # ref: собираем РОВНО код тега, а не код ветки, с которой запустили
+      # воркфлоу. persist-credentials: false — токен не остаётся в .git/config,
+      # где его прочитал бы любой build-скрипт зависимости (а `cargo build`
+      # исполняет чужой код). GH_TOKEN появляется только на шаге выгрузки, уже
+      # после сборки, поэтому сборочные скрипты учётных данных не видят вовсе.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.ensure-release.outputs.ref }}
+          persist-credentials: false
 
       - name: Цель сборки в toolchain
         run: rustup target add ${{ matrix.target }}
@@ -74,9 +104,11 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
+      # --locked: выпуск собирается ровно тем графом зависимостей, который лежит
+      # в rust/Cargo.lock, а не тем, что разрешится в день сборки.
       - name: Сборка релизного бинаря
         working-directory: rust
-        run: cargo build --release -p humanizer-cli --target ${{ matrix.target }}
+        run: cargo build --release --locked -p humanizer-cli --target ${{ matrix.target }}
 
       # Имя ассета несёт цель: четыре файла лежат в одном релизе и должны
       # различаться, а человек, скачавший файл, должен видеть, подо что он.
@@ -84,35 +116,45 @@ jobs:
         id: asset
         shell: bash
         working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          src="target/${{ matrix.target }}/release/humanizer"
-          name="humanizer-${TAG}-${{ matrix.target }}"
+          src="target/$TARGET/release/humanizer"
+          name="humanizer-$REF-$TARGET"
           if [ "${{ runner.os }}" = "Windows" ]; then src="$src.exe"; name="$name.exe"; fi
           test -f "$src" || { echo "::error::бинарь не найден: $src"; exit 1; }
           cp "$src" "$name"
           echo "path=rust/$name" >> "$GITHUB_OUTPUT"
 
+      # Без --clobber: выпущенный ассет неизменяем. Перезапуск по тому же тегу
+      # упадёт на уже существующем файле — и это правильный ответ, потому что
+      # молчаливая замена опубликованных байт ломает любую проверку сумм,
+      # сделанную до неё. Нужна замена — ассет удаляет человек, осознанно.
       - name: Выгрузить в релиз
         env:
           GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ steps.asset.outputs.path }}
         shell: bash
-        # --clobber: перезапуск воркфлоу по тому же тегу заменяет ассет, а не падает.
-        run: gh release upload "$TAG" "${{ steps.asset.outputs.path }}" --clobber
+        run: gh release upload "$REF" "$ASSET"
 
   # Суммы считаются одной джобой из уже выгруженных ассетов: так они считаются
   # по тем самым байтам, которые скачает человек, а не по локальной копии,
   # и для этого не нужны ни сторонние экшены, ни хэширование на трёх ОС.
   checksums:
-    needs: build
+    needs: [ensure-release, build]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      REF: ${{ needs.ensure-release.outputs.ref }}
     steps:
       - name: Скачать ассеты релиза
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p dist
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "humanizer-${TAG}-*" --dir dist --clobber
+          gh release download "$REF" --repo "$GITHUB_REPOSITORY" \
+            --pattern "humanizer-$REF-*" --dir dist
 
       - name: Посчитать и выгрузить SHA256SUMS
         env:
@@ -121,4 +163,4 @@ jobs:
           cd dist
           sha256sum humanizer-* > SHA256SUMS
           cat SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$REF" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
