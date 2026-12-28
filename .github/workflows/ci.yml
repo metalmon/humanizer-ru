@@ -8,7 +8,10 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # feat/**: ветка разработки получает тот же гейт до PR. Без этого правка
+    # сборочных джоб проверяется только в PR, а правка, которая ЛОМАЕТ сборку
+    # под цель, всплывает на теге — то есть в выпуске.
+    branches: [main, "feat/**"]
 
 jobs:
   eval:
@@ -272,6 +275,47 @@ jobs:
       - name: Ядро компилируется под цель
         working-directory: rust
         run: cargo check -p humanizer-core --target ${{ matrix.target }} ${{ matrix.features }}
+
+  # Настоящий релизный бинарь под Linux, обе разновидности. `cargo check` выше
+  # линковку не делает вовсе, а ломается обычно именно она (musl без musl-tools,
+  # отсутствие libc у статической сборки). Ловить это на теге — значит ловить в
+  # выпуске, поэтому гейт стоит здесь. Дымовой прогон на живом тексте в том же
+  # задании: собранный бинарь обязан не только слинковаться, но и ответить.
+  rust-linux-binary:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Цель musl и её линковщик
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Сборка и дымовой прогон
+        working-directory: rust
+        run: |
+          set -eo pipefail
+          printf 'В современном мире стоит отметить, что данный подход является не просто\nрешением, а стратегией.\n\nХотите, я сделаю короткую версию?\n' > /tmp/slop.txt
+          for t in x86_64-unknown-linux-gnu x86_64-unknown-linux-musl; do
+            echo "::group::$t"
+            cargo build --release --locked -p humanizer-cli --target "$t"
+            b="target/$t/release/humanizer"
+            ls -la "$b" | awk '{printf "размер: %.1f МБ\n", $5/1048576}'
+            echo -n "связывание: "; ldd "$b" 2>&1 | head -3 | tr '\n' ' '; echo
+            # Код 1 — это «найдены хард-баны», ожидаемый ответ на этот текст.
+            "$b" --json /tmp/slop.txt > /tmp/out.json || test $? -eq 1
+            python3 - <<'PY'
+          import json
+          d = json.load(open("/tmp/out.json"))
+          kinds = sorted({h["kind"] for h in d["readiness"]})
+          print("баны:", d["hard_ban_count"], "| полоса:", d["band"], "| готовность:", kinds)
+          assert d["hard_ban_count"] >= 2, d["hard_ban_count"]
+          assert "wrapper" in kinds, kinds
+          PY
+            echo "::endgroup::"
+          done
 
   # Тесты сканера на других версиях Python. Пакет обещает requires-python >= 3.10,
   # action ставит 3.12, основной job гоняет 3.11. Остальные гейты не зависят от
