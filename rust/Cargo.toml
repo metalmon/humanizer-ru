@@ -1,3 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["humanizer-core", "humanizer-parity", "humanizer-cli"]
+
+# Только для НАШИХ бинарей: при сборке крейта в составе чужого проекта
+# действует профиль хоста, а не этот. Символы в релизном бинаре не нужны
+# никому, а весит он в основном словарём.
+[profile.release]
+strip = true

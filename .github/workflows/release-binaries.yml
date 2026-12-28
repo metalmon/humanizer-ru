@@ -1,0 +1,124 @@
+name: release-binaries
+
+# Релизные бинари CLI (`humanizer`) под четыре цели + SHA256SUMS, прикладываются
+# ассетами к тому же GitHub Release, который уже несёт humanizer-ru.zip.
+#
+# ⚠ ПОДПИСИ ЗДЕСЬ НЕТ, И ЭТО РЕШЕНИЕ, А НЕ ПРОПУСК. Репозиторий публичный и
+# принимает внешние PR; секрет, видимый воркфлоу, — это утечка ключа подписи, а
+# ключ издателя Окта Плюс один на все продукты. Открытый бинарь в GitHub Release
+# заказчику не уезжает — он уезжает в апстрим. Если CLI когда-нибудь поедет
+# заказчику, он подписывается в закрытом конвейере вместе с остальным комплектом,
+# и контрольные суммы там считаются ПОСЛЕ подписи (подпись меняет байты файла,
+# поэтому сумма неподписанного файла бесполезна). Правило целиком:
+# ~/.claude/code-signing.md.
+#
+# Сторонних экшенов не добавляем: репозиторий пинит каждый экшен по SHA, а `gh`
+# предустановлен на всех раннерах, поэтому выгрузка идёт им.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза, к которому приложить бинари (например v1.2.3)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  # Отдельной джобой ДО матрицы, иначе четыре параллельных задания гонялись бы
+  # за право создать релиз и двое могли бы создать его дважды.
+  ensure-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Релиз под тег существует (создать, если его ещё нет)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --title "$TAG" --generate-notes
+
+  build:
+    needs: ensure-release
+    strategy:
+      # Поломка под одну цель не должна прятать результат по остальным трём.
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          # Статический: один файл без зависимости от libc дистрибутива, работает
+          # в любом контейнере и на любой древности. Зависимости крейта чисто
+          # растовые, поэтому musl стоит только пакета musl-tools для линковки.
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+          - os: macos-14
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Цель сборки в toolchain
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Линковщик musl
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Сборка релизного бинаря
+        working-directory: rust
+        run: cargo build --release -p humanizer-cli --target ${{ matrix.target }}
+
+      # Имя ассета несёт цель: четыре файла лежат в одном релизе и должны
+      # различаться, а человек, скачавший файл, должен видеть, подо что он.
+      - name: Имя ассета
+        id: asset
+        shell: bash
+        working-directory: rust
+        run: |
+          src="target/${{ matrix.target }}/release/humanizer"
+          name="humanizer-${TAG}-${{ matrix.target }}"
+          if [ "${{ runner.os }}" = "Windows" ]; then src="$src.exe"; name="$name.exe"; fi
+          test -f "$src" || { echo "::error::бинарь не найден: $src"; exit 1; }
+          cp "$src" "$name"
+          echo "path=rust/$name" >> "$GITHUB_OUTPUT"
+
+      - name: Выгрузить в релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        # --clobber: перезапуск воркфлоу по тому же тегу заменяет ассет, а не падает.
+        run: gh release upload "$TAG" "${{ steps.asset.outputs.path }}" --clobber
+
+  # Суммы считаются одной джобой из уже выгруженных ассетов: так они считаются
+  # по тем самым байтам, которые скачает человек, а не по локальной копии,
+  # и для этого не нужны ни сторонние экшены, ни хэширование на трёх ОС.
+  checksums:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Скачать ассеты релиза
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "humanizer-${TAG}-*" --dir dist --clobber
+
+      - name: Посчитать и выгрузить SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum humanizer-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
