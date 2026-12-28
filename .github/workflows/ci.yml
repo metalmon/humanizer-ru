@@ -180,6 +180,17 @@ jobs:
         working-directory: rust
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      # Та же логика, что подняла clippy до четырёх комбинаций фич (ревью,
+      # Important 2): CI обязан ловить КЛАСС ошибок, а не инстанс, который
+      # уже нашёлся руками. `pub(crate) MaskedOffsets` однажды оставил
+      # dangling intra-doc ссылку на себя как на публичный путь — `cargo
+      # doc` молчал об этом раньше только потому, что его не было в CI.
+      - name: Документация собирается без предупреждений (cargo doc)
+        working-directory: rust
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --workspace --all-features
+
       # Четыре комбинации фич, а не одна: поломка сборки без default-features,
       # которую нашла задача 9 и чинила задача 10, случилась ровно потому, что
       # за этой комбинацией не следил никто (ревью ветки, Important 2).

@@ -635,7 +635,14 @@ def run_module(
                     f"      py   {py[fld]!r}\n      rust {rust[fld]!r}"
                 )
 
-        skip = set(spec.exclude) | set(spec.bitwise) | set(spec.tolerant)
+        # `| по-меточным полям` (ревью): поле, объявленное ТОЛЬКО в
+        # `tolerant_by_label` (без записи в `tolerant` на весь модуль), иначе
+        # осталось бы вне `skip` и сверх допуска ещё раз сверялось бы строгим
+        # `_values_equal` ниже — допуск на него был бы обманом.
+        skip = (
+            set(spec.exclude) | set(spec.bitwise) | set(spec.tolerant)
+            | {fld for tol in spec.tolerant_by_label.values() for fld in tol}
+        )
         diffs = {
             k: (v, rust.get(k))
             for k, v in py.items()
@@ -967,7 +974,16 @@ def _compare_cli(tag: str, py: dict, rust: dict) -> list[str]:
             continue
         if not _deep_equal(value, rust[key]):
             failures.append(f"{tag}: {key} py != rust\n      py   {value!r}\n      rust {rust[key]!r}")
-    extra = set(rust) - set(py)
+    # `unmeasured` — известное поле ТОЛЬКО у Rust (см. `_compute_scan` выше):
+    # у `ScanReport.as_dict()` его нет и быть не может, это не расхождение
+    # схемы. Непустой `unmeasured` — усечённый скан (движок упёрся в предел
+    # возвратов), и называется этим именем, а не «лишними полями».
+    if rust.get("unmeasured"):
+        failures.append(
+            f"{tag}: скан усечён — humanizer объявил unmeasured={rust['unmeasured']!r} "
+            f"(движок упёрся в предел возвратов, результат неполон)"
+        )
+    extra = set(rust) - set(py) - {"unmeasured"}
     if extra:
         failures.append(f"{tag}: у humanizer лишние поля {extra}, которых нет в ScanReport.as_dict()")
     return failures
@@ -1060,10 +1076,19 @@ def main() -> int:
                     for lbl, tol in MODULES[name].tolerant_by_label.items()
                     if fld in tol
                 }
-                suffix = f", по случаям {by_label}" if by_label else ""
+                # Поле без записи в `tolerant` на весь модуль (объявлено
+                # только по меткам) не имеет общей базовой линии — печатать
+                # `None` вместо числа было бы молчаливой дырой. Сами
+                # по-меточные допуски и есть база в этом случае.
+                if baseline is None:
+                    baseline_str = f"по случаям {by_label}" if by_label else "?"
+                    suffix = ""
+                else:
+                    baseline_str = str(baseline)
+                    suffix = f", по случаям {by_label}" if by_label else ""
                 tolerant_report.append(
                     f"  допуск [{name}.{fld}]: наблюдённый максимум {observed} "
-                    f"(базовая линия {baseline}{suffix}, rust/PARITY.md)"
+                    f"(базовая линия {baseline_str}{suffix}, rust/PARITY.md)"
                 )
 
         if args.report:

@@ -195,7 +195,8 @@ fn after_operator(masked: &str, start: usize) -> bool {
 pub fn readiness(text: &str) -> ReadinessScan {
     let masked = mask_foreign(text);
     // Перевод «байт в masked -> байт в text» живёт в markdown.rs
-    // ([`MaskedOffsets`]): тот же механизм переводит спаны банов и маркеров
+    // (`MaskedOffsets`, приватный для крейта): тот же механизм переводит
+    // спаны банов и маркеров
     // в lib.rs (ревью задачи 9, Critical), и двух реализаций у него быть не
     // должно. Возвращает (байтовый офсет в text, кодоточечный индекс) —
     // второе нужно только для ReadinessHit::char_start.
