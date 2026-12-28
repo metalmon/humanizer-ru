@@ -164,18 +164,157 @@ fn json_output_matches_python_field_set() {
 }
 
 #[test]
-fn strict_without_before_is_rejected() {
+fn strict_without_before_is_still_rejected() {
     // `scan.py:111-112`: `--strict` — модификатор `--before`, с хард-банами
-    // не связан вовсе; без `--before` (которого в этой задаче нет) это
-    // безусловная ошибка использования, код 2 — как `ap.error` в Python
-    // (ревью задачи 10, Important 1: более ранняя версия этого теста
-    // кодировала выдуманную, fail-open семантику «--strict валит хард-баны»).
+    // не связан вовсе; без `--before` это безусловная ошибка использования,
+    // код 2 — как `ap.error` в Python (ревью задачи 10, Important 1: более
+    // ранняя версия этого теста кодировала выдуманную, fail-open семантику
+    // «--strict валит хард-баны»). Задача 8 этапа 2 даёт `--strict` питоновский
+    // смысл модификатора `--before` (см. тесты ниже), но это условие
+    // остаётся в силе буквально — проверяется ДО чтения файла и не зависит
+    // от того, собран ли бинарь с фичей `morphology`.
     let err = run_stderr(&["--strict", "fixtures/clean.txt"]);
     assert!(err.contains("--strict требует --before"), "{err}");
     assert_eq!(run_status(&["--strict", "fixtures/clean.txt"]), 2);
     // Сообщение и код те же, даже если текст грязный — ошибка использования
     // возникает до любого сканирования, содержимое файла её не меняет.
     assert_eq!(run_status(&["--strict", "fixtures/slop.txt"]), 2);
+}
+
+// --- `--before`/`--strict`: факт-замок (задача 8 этапа 2) -----------------
+//
+// Пары текстов и ожидаемые значения — те же, что уже проверены на уровне
+// `humanizer-core` (`tests/facts_diff.rs::new_fact_breaks_the_hard_line`/
+// `lost_fact_does_not_break_the_hard_line`), не придуманы заново: этот
+// слой (CLI) доказывает только то, что `--before`/`--strict` правильно
+// довозят уже проверенное решение `FactsDiff` до кода возврата и до
+// текста/JSON, а не то, что сам факт-замок верен (это чужая, уже сданная
+// задача).
+//
+// Тесты этого блока осмыслены ТОЛЬКО со включённой фичей `morphology`
+// (умолчание этого бинаря) — без неё `--before` отвергается сразу же, см.
+// `before_without_morphology_feature_errors_clearly` ниже.
+
+#[cfg(feature = "morphology")]
+#[test]
+fn before_adds_the_facts_block_to_json() {
+    // `scan.py:134-135`: `out["before"] = {"source","score","band"}`,
+    // `out["facts"] = fdiff.as_dict()`. Пара без обмена/новых фактов не
+    // нужна — здесь важен только СОСТАВ полей, не конкретный вердикт.
+    let out = run(&[
+        "--json",
+        "--before",
+        "fixtures/facts_before_review.txt",
+        "fixtures/facts_after_review.txt",
+    ]);
+    let keys = top_level_keys(&out);
+    assert!(keys.iter().any(|k| k == "before"), "{out}");
+    assert!(keys.iter().any(|k| k == "facts"), "{out}");
+    assert!(
+        out.contains("\"source\":\"fixtures/facts_before_review.txt\""),
+        "{out}"
+    );
+    for field in [
+        "\"ok\":",
+        "\"lost\":",
+        "\"added\":",
+        "\"kept\":",
+        "\"soft_added\":",
+        "\"claims_added\":",
+        "\"emphasis_lost\":",
+        "\"swapped\":",
+        "\"review\":",
+        "\"review_spans\":",
+        "\"status\":",
+        "\"semantic_verified\":false",
+        "\"scope\":",
+    ] {
+        assert!(out.contains(field), "нет {field} в {out}");
+    }
+    // `facts.py`-пара теряет «имя:стэнфорд» — `ok` остаётся истинным,
+    // `status` — "review_required" (см. `tests/facts_diff.rs`).
+    assert!(out.contains("\"ok\":true"), "{out}");
+    assert!(out.contains("\"status\":\"review_required\""), "{out}");
+}
+
+#[cfg(feature = "morphology")]
+#[test]
+fn new_fact_exits_two_without_strict() {
+    // `ok == false` → код 2 ДАЖЕ БЕЗ `--strict` (`scan.py:130`: `not fdiff.ok`
+    // не завязан на `args.strict`).
+    let status = run_status(&[
+        "--before",
+        "fixtures/facts_before_new.txt",
+        "fixtures/facts_after_new.txt",
+    ]);
+    assert_eq!(status, 2);
+    let out = run(&[
+        "--json",
+        "--before",
+        "fixtures/facts_before_new.txt",
+        "fixtures/facts_after_new.txt",
+    ]);
+    assert!(out.contains("\"ok\":false"), "{out}");
+    assert!(out.contains("число:15:00"), "{out}");
+}
+
+#[cfg(feature = "morphology")]
+#[test]
+fn strict_exits_two_on_review_required() {
+    // `ok == true` (потеря факта не ломает жёсткую грань), но
+    // `requires_review == true` (потеря — одно из семи мягких условий):
+    // без `--strict` код 0, с ним — 2 (`scan.py:130`:
+    // `args.strict and fdiff.requires_review`).
+    let before = ["--before", "fixtures/facts_before_review.txt"];
+    let args_no_strict = [before[0], before[1], "fixtures/facts_after_review.txt"];
+    assert_eq!(run_status(&args_no_strict), 0, "без --strict требуется 0");
+
+    let args_strict = [
+        before[0],
+        before[1],
+        "--strict",
+        "fixtures/facts_after_review.txt",
+    ];
+    assert_eq!(run_status(&args_strict), 2, "со --strict требуется 2");
+}
+
+#[cfg(not(feature = "morphology"))]
+#[test]
+fn before_without_morphology_feature_errors_clearly() {
+    // Review Focus 4 плана этапа 2: без фичи ядра `morphology`
+    // `Scanner::diff_facts` не существует вовсе — `--before` обязан
+    // ответить внятным сообщением и кодом 2, а НЕ ошибкой компиляции у
+    // хоста. Гоняется отдельно: `cargo test -p humanizer-cli
+    // --no-default-features` (см. rust/README.md), как и зеркальные тесты
+    // `humanizer-core` для `morphology`/`ru`.
+    let err = run_stderr(&[
+        "--before",
+        "fixtures/facts_before_new.txt",
+        "fixtures/facts_after_new.txt",
+    ]);
+    assert!(err.contains("--before"), "{err}");
+    assert!(err.contains("morphology"), "{err}");
+    assert_eq!(
+        run_status(&[
+            "--before",
+            "fixtures/facts_before_new.txt",
+            "fixtures/facts_after_new.txt",
+        ]),
+        2
+    );
+}
+
+#[cfg(not(feature = "morphology"))]
+#[test]
+fn json_without_before_is_unchanged_without_morphology_feature() {
+    // Вторая половина Review Focus 4: состав JSON БЕЗ `--before` не
+    // меняется от того, собран ли бинарь с фичей `morphology` — только
+    // `morph` остаётся `null`, как и всегда без неё (задача 10, этап 1).
+    let out = run(&["--json", "fixtures/letter.txt"]);
+    let keys = top_level_keys(&out);
+    assert!(!keys.iter().any(|k| k == "before"), "{out}");
+    assert!(!keys.iter().any(|k| k == "facts"), "{out}");
+    assert!(out.contains("\"morph\":null"), "{out}");
 }
 
 #[test]
@@ -231,6 +370,7 @@ fn help_goes_to_stdout_with_zero() {
         assert!(out.contains("--genre"), "{flag}: {out}");
         assert!(out.contains("marketing"), "{flag}: {out}");
         assert!(out.contains("--strict"), "{flag}: {out}");
+        assert!(out.contains("--before"), "{flag}: {out}");
         assert!(out.contains("rust/README.md"), "{flag}: {out}");
         assert_eq!(run_stderr(&[flag]), "", "справка не должна идти в stderr");
         assert_eq!(run_status(&[flag]), 0, "{flag}: справка — успех, не ошибка");

@@ -1,17 +1,15 @@
 //! CLI `humanizer` — тонкая обёртка над `humanizer-core`, без Python.
 //!
 //! Аргументы и exit-коды повторяют `skills/humanizer-ru/scripts/scan.py`:
-//! `source` (файл или `-` для stdin), `--json`, `--strict`,
+//! `source` (файл или `-` для stdin), `--json`, `--strict`, `--before ФАЙЛ`,
 //! `--genre <marketing|academic|legal|fiction|news>`, плюс `-h`/`--help` и
 //! `--version` — то, что `scan.py` получает от argparse бесплатно, а здесь
-//! пришлось написать руками (см. [`HELP`]). `--before` НЕ
-//! реализован в этой задаче — он приходит вместе с `facts.rs` на этапе 2
-//! (задача 10, глобальные ограничения брифа); если он когда-нибудь
-//! понадобится здесь раньше, добавлять его в этот файл нельзя без ревью
-//! вместе с `facts.rs`.
+//! пришлось написать руками (см. [`HELP`]).
 //!
 //! Разбор аргументов и JSON — руками: зависимостей задача 10 не добавляет,
 //! а набор флагов маленький и фиксированный.
+//!
+//! # `--before` и `--strict` (задача 8 этапа 2)
 //!
 //! `--strict` в `scan.py:111-112` существует ТОЛЬКО как модификатор
 //! `--before` (`if args.strict and not args.before: ap.error("--strict
@@ -20,8 +18,28 @@
 //! Important 1: прежняя версия завязывала exit-код на хард-баны под видом
 //! `--strict`, что разошлось с авторитетом и само по себе было
 //! fail-open — усечённый на пределе возвратов регекса прогон рапортовал бы
-//! «чисто»). Раз `--before` здесь не реализован, `--strict` без него ВСЕГДА
-//! ошибка использования, как и в Python — см. [`parse_args`].
+//! «чисто»). `--strict` без `--before` ВСЕГДА ошибка использования, как и в
+//! Python — см. [`parse_args`]; это условие не зависит от фичи `morphology`.
+//!
+//! `--before` стоит на `Scanner::diff_facts`, закрытом фичей ядра
+//! `morphology` (как и у `humanizer-core` — см. его doc-комментарий,
+//! задача 6 этапа 2: у Python деградированного пути нет, придумывать свой
+//! было бы расхождением). Без этой фичи `--before` отвечает внятной
+//! ошибкой и кодом 2 ([`reject_before_without_morphology`]), а состав
+//! JSON/текста БЕЗ `--before` не меняется вовсе — это Review Focus 4 плана
+//! этапа 2 (`humanizer-cli/Cargo.toml` форвардит свою фичу `morphology` в
+//! `humanizer-core/morphology`, см. doc-комментарий там).
+//!
+//! Коды возврата у `scan.py:130`: `fail_facts = fdiff is not None and
+//! (not fdiff.ok or (args.strict and fdiff.requires_review))` — код 2 при
+//! появлении нового факта (`not ok`) НЕЗАВИСИМО от `--strict`, и
+//! дополнительно код 2 при `--strict` и мягком `requires_review`.
+//! `FactsDiff::truncated` сюда добавлен третьим условием ОДНИМ `||` — не
+//! Python-понятие (у `re` нет предела возвратов), а решение, принятое для
+//! этого крейта: усечённый факт-замок не "прошёл", даже когда `ok == true`
+//! и добавленных фактов нет — см. `compute_before_view` (без фичи
+//! `morphology` этой функции в крейте нет вовсе, поэтому без ссылки:
+//! `cargo doc --no-default-features` иначе падал бы на висячей ссылке).
 
 mod json;
 
@@ -39,6 +57,8 @@ struct Args {
     source: String,
     json: bool,
     genre: Genre,
+    before: Option<String>,
+    strict: bool,
 }
 
 fn genre_from_str(s: &str) -> Result<Genre, String> {
@@ -66,7 +86,7 @@ const HELP: &str = "\
 Детерминированный сканер AI-маркеров (humanizer-ru).
 
 Использование:
-  humanizer <source> [--json] [--genre ЖАНР]
+  humanizer <source> [--json] [--genre ЖАНР] [--before ФАЙЛ [--strict]]
   humanizer --help | --version
 
 Аргументы:
@@ -78,10 +98,16 @@ const HELP: &str = "\
                     (academic, legal, fiction, news). Допустимы: marketing,
                     academic, legal, fiction, news. По умолчанию marketing —
                     строгий режим, под него откалиброваны пороги
-  --strict          в scan.py это модификатор --before: «вернуть 2 при любом
-                    статусе review_required». --before в этой версии НЕ
-                    реализован, поэтому --strict здесь всегда ошибка
-                    использования (код 2), как и в Python без --before
+  --before ФАЙЛ     исходник до правки: добавит «было/стало» по чистоте и
+                    проверит факт-замок (числа, даты, имена, ссылки, код).
+                    Новый факт, которого не было в исходнике, даёт код 2.
+                    facts.ok=true означает только отсутствие новых жёстких
+                    элементов, при этом возможен facts.status=review_required.
+                    Требует сборку с фичей ядра `morphology` (включена по
+                    умолчанию) — без неё команда отвечает ошибкой и кодом 2
+  --strict          модификатор --before: вернуть код 2 при любом статусе
+                    review_required, даже когда новых фактов нет. Без
+                    --before — всегда ошибка использования (код 2)
   -h, --help        показать эту справку и выйти
   --version         показать версию и выйти
 
@@ -89,7 +115,9 @@ const HELP: &str = "\
   0  хард-банов нет (или пустой текст); явные -h/--help/--version — тоже 0
   1  найдены хард-баны
   2  ошибка использования или чтения файла, в т.ч. запуск совсем без
-     аргументов (как scan.py без обязательного source)
+     аргументов (как scan.py без обязательного source); с --before — также
+     появление нового факта, срабатывание --strict на review_required или
+     усечённый факт-замок (предел возвратов регекса, неполный ответ)
 
 Текстовый отчёт (без --json) беднее питоновского: в нём нет четырёх готовых
 прозаических вердиктов scan.py (ритм, маркеры, номинальность, структура) —
@@ -98,20 +126,62 @@ const HELP: &str = "\
 rust/README.md.
 ";
 
+/// Усечение факт-замка (предел возвратов регекса, неполный ответ) — не
+/// Python-понятие, решение этого крейта (см. doc-комментарий модуля,
+/// «truncated»). Та же форма, что `scanner::TRUNCATED_WARNING` этапа 1
+/// (предупреждение для глаз + имя в `unmeasured`/списке строк), но другой
+/// текст: там — предел на `hard_bans`/`markers`/`readiness` внутри одного
+/// скана, здесь — предел внутри `diff_facts` между ДВУМЯ текстами.
+const FACTS_TRUNCATED_WARNING: &str =
+    "факт-замок упёрся в предел возвратов регекса, сравнение «было/стало» неполно";
+
+/// `--before` без фичи ядра `morphology`: `Scanner::diff_facts` не
+/// существует вовсе (Review Focus 4 плана этапа 2). Под фичей — всегда
+/// `Ok`, проверка уходит в [`compute_before_view`].
+#[cfg(feature = "morphology")]
+fn reject_before_without_morphology(_before: &Option<String>) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(feature = "morphology"))]
+fn reject_before_without_morphology(before: &Option<String>) -> Result<(), String> {
+    if before.is_some() {
+        Err(
+            "--before недоступен: бинарь собран без фичи ядра morphology \
+             (факт-замок требует морфологический разбор)"
+                .to_string(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut json = false;
     let mut genre = Genre::Marketing;
     let mut source: Option<String> = None;
+    let mut before: Option<String> = None;
+    let mut strict = false;
     let mut i = 0;
     while i < argv.len() {
         let arg = argv[i].as_str();
         match arg {
             "--json" => json = true,
-            // `scan.py:111-112`: `--strict` без `--before` — ошибка
-            // использования, безусловно (`ap.error`, код 2). `--before` в
-            // этой задаче не реализован (этап 2, `facts.rs`), поэтому
-            // `--strict` здесь ВСЕГДА ошибка — см. doc-комментарий модуля.
-            "--strict" => return Err("--strict требует --before".to_string()),
+            // Сам флаг разбирается безусловно — проверка «`--strict` требует
+            // `--before`» (`scan.py:111-112`) сделана ПОСЛЕ разбора, в
+            // `run()`, ровно как `ap.error` у Python вызывается после
+            // `ap.parse_args()`, а не во время разбора одного токена.
+            "--strict" => strict = true,
+            "--before" => {
+                i += 1;
+                let val = argv
+                    .get(i)
+                    .ok_or_else(|| "--before требует значение".to_string())?;
+                before = Some(val.clone());
+            }
+            _ if arg.starts_with("--before=") => {
+                before = Some(arg["--before=".len()..].to_string());
+            }
             "--genre" => {
                 i += 1;
                 let val = argv
@@ -140,6 +210,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         source,
         json,
         genre,
+        before,
+        strict,
     })
 }
 
@@ -245,6 +317,19 @@ fn rhythm_json(r: &humanizer_core::burstiness::RhythmStats) -> Json {
     ])
 }
 
+// Без фичи `morphology` (не умолчание этого бинаря, но реальная сборка —
+// задача 8 этапа 2 сделала `--no-default-features` этого пакета НАСТОЯЩИМ,
+// см. `Cargo.toml`) `humanizer_core::morphology::MorphStats` не существует
+// как тип вовсе, а `Report::morph` — заглушка-пустышка с тем же именем, но
+// без полей (`humanizer_core::MorphStats`, см. doc-комментарий
+// `humanizer-core/src/lib.rs`): она всегда `None` и до полей никогда не
+// доходит, но ОБРАЩАТЬСЯ к несуществующим `m.nouns` и т.п. нельзя даже в
+// недостижимой ветке — это не пройдёт сборку. Поэтому у функции два тела,
+// а не одно с `#[cfg]` внутри; `None => Json::Null` в морфологической
+// версии честно отражает «не измерено», а не подставляет нули, которые
+// выглядели бы как настоящий (нулевой) замер — Python такого случая не
+// знает вовсе (морфология у него есть всегда).
+#[cfg(feature = "morphology")]
 fn morph_json(m: Option<&humanizer_core::morphology::MorphStats>) -> Json {
     match m {
         Some(m) => Json::Obj(vec![
@@ -254,13 +339,13 @@ fn morph_json(m: Option<&humanizer_core::morphology::MorphStats>) -> Json {
             ("nominalizations", Json::UInt(m.nominalizations)),
             ("tokens", Json::UInt(m.tokens)),
         ]),
-        // Без фичи morphology (не умолчание этого бинаря, см. Cargo.toml)
-        // `Report::morph` был бы `None`; Python такого случая не знает вовсе
-        // (морфология у него есть всегда) — `null` здесь честно отражает
-        // «не измерено», а не подставляет нули, которые выглядели бы как
-        // настоящий (нулевой) замер.
         None => Json::Null,
     }
+}
+
+#[cfg(not(feature = "morphology"))]
+fn morph_json(_m: Option<&humanizer_core::MorphStats>) -> Json {
+    Json::Null
 }
 
 fn structure_json(s: &humanizer_core::structure::StructureStats) -> Json {
@@ -296,7 +381,12 @@ fn repeats_json(r: &humanizer_core::repeats::RepeatStats) -> Json {
 /// и `humanizer_metrics/__init__.py`). Позиции — в КОДОВЫХ ТОЧКАХ, как у
 /// Python (`str` индексируется кодовыми точками), не в байтах: `Span` крейка
 /// — байтовый, перевод через `Span::to_chars`/`char_start` ниже.
-fn report_json(report: &Report, text: &str) -> Json {
+///
+/// Возвращает поля, а НЕ готовый `Json::Obj`: вызывающий (`run()`) с
+/// `--before` дописывает поля `before`/`facts` (`scan.py:134-135`) и, при
+/// усечённом факт-замке, дополняет это же `warning`/`unmeasured` —
+/// обёртка в объект нужна только один раз, в самом конце.
+fn report_json(report: &Report, text: &str) -> Vec<(&'static str, Json)> {
     let mut fields: Vec<(&'static str, Json)> = vec![
         ("score", Json::UInt(report.score as usize)),
         ("band", Json::str(report.band.as_str())),
@@ -368,7 +458,236 @@ fn report_json(report: &Report, text: &str) -> Json {
             ),
         ));
     }
-    Json::Obj(fields)
+    fields
+}
+
+/// Объявляет усечение факт-замка в уже собранных полях `--json` — та же
+/// ФОРМА, которой этап 1 уже объявляет усечение `hard_bans`/`markers`/
+/// `readiness` (`warning` — строка для глаз, `unmeasured` — список имён для
+/// кода): дописывает в существующие поля, если они уже есть (например,
+/// `report.warning` про нерусский текст), иначе заводит их. Не трогает
+/// `ok`/`status`/`facts_verdict` внутри `facts{...}` — паритет с Python
+/// там запрещено ломать (см. doc-комментарий модуля); усечение объявляется
+/// РЯДОМ, не переписывая жёсткую грань.
+fn announce_truncation(
+    fields: &mut Vec<(&'static str, Json)>,
+    message: &str,
+    unmeasured_item: &'static str,
+) {
+    match fields.iter_mut().find(|(k, _)| *k == "warning") {
+        Some((_, Json::Str(existing))) => {
+            existing.push_str("; ");
+            existing.push_str(message);
+        }
+        _ => fields.push(("warning", Json::str(message))),
+    }
+    match fields.iter_mut().find(|(k, _)| *k == "unmeasured") {
+        Some((_, Json::Arr(items))) => items.push(Json::str(unmeasured_item)),
+        _ => fields.push(("unmeasured", Json::Arr(vec![Json::str(unmeasured_item)]))),
+    }
+}
+
+/// Результат обработки `--before` — ОДНА сводка для обеих веток вывода
+/// (`--json`/текст), сама не завязанная на фичу `morphology`: поля —
+/// простые типы и уже готовый [`Json`]/строки. Это нарочно — тип не может
+/// зависеть от фичи, иначе `run()` не собрался бы без `morphology`, а
+/// `args.before` там гарантированно `None` (см. [`reject_before_without_morphology`]),
+/// то есть значение этого типа просто никогда не станет `Some`. Конструирует
+/// его только `compute_before_view` (без интра-doc-ссылки: без фичи
+/// `morphology` этой функции в крейте нет вовсе, `cargo doc
+/// --no-default-features` иначе падал бы на висячей ссылке) — закрытый
+/// фичей целиком, внутри него можно свободно звать `Scanner::diff_facts`.
+struct BeforeView {
+    source: String,
+    before_score: u8,
+    before_band: &'static str,
+    /// Блок факт-замка (`scan.py:220-238`) построчно, БЕЗ ведущей пустой
+    /// строки — её печатает вызывающий между этим блоком и остальным
+    /// отчётом, как и `scan.py:220-221` (`print(); print(f"Факт-замок...")`).
+    facts_lines: Vec<String>,
+    /// `facts{...}` (`scan.py:134-135`, `FactsDiff.as_dict()`), уже собранный.
+    facts_json: Json,
+    /// `fail_facts` у `scan.py:130` плюс `FactsDiff::truncated` (см.
+    /// doc-комментарий модуля) — решение, принимается здесь целиком.
+    fail_facts: bool,
+    truncated: bool,
+}
+
+#[cfg(feature = "morphology")]
+fn facts_json(
+    diff: &humanizer_core::facts::FactsDiff,
+    before_text: &str,
+    after_text: &str,
+) -> Json {
+    Json::Obj(vec![
+        ("ok", Json::Bool(diff.ok())),
+        (
+            "lost",
+            Json::Arr(diff.lost.iter().map(|s| Json::str(s.clone())).collect()),
+        ),
+        (
+            "added",
+            Json::Arr(diff.added.iter().map(|s| Json::str(s.clone())).collect()),
+        ),
+        ("kept", Json::UInt(diff.kept)),
+        (
+            "soft_added",
+            Json::Arr(
+                diff.soft_added
+                    .iter()
+                    .map(|s| Json::str(s.clone()))
+                    .collect(),
+            ),
+        ),
+        (
+            "claims_added",
+            Json::Arr(
+                diff.claims_added
+                    .iter()
+                    .map(|s| Json::str(s.clone()))
+                    .collect(),
+            ),
+        ),
+        (
+            "emphasis_lost",
+            Json::Arr(
+                diff.emphasis_lost
+                    .iter()
+                    .map(|s| Json::str(s.clone()))
+                    .collect(),
+            ),
+        ),
+        (
+            "swapped",
+            Json::Arr(diff.swapped.iter().map(|s| Json::str(s.clone())).collect()),
+        ),
+        (
+            "review",
+            Json::Arr(diff.review().into_iter().map(Json::str).collect()),
+        ),
+        (
+            "review_spans",
+            review_spans_json(&diff.review_spans, before_text, after_text),
+        ),
+        ("status", Json::str(diff.status())),
+        // `semantic_verified`/`scope` — буквально `facts.py:205-206`
+        // (`FactsDiff.as_dict`): постоянные значения, не вычисляются.
+        ("semantic_verified", Json::Bool(false)),
+        (
+            "scope",
+            Json::str(
+                "Сопоставление извлечённых элементов; смысл и связь чисел \
+                 с утверждениями не проверены.",
+            ),
+        ),
+    ])
+}
+
+/// `review_spans` в кодовых точках (как и остальной `--json`, см.
+/// doc-комментарий `report_json`) — у [`humanizer_core::review::ReviewSpan`]
+/// нет поля «сторона» (ревью задачи 4 этапа 2, `review.rs`), поэтому сторона
+/// для перевода байт→кодовые точки определяется по содержимому: ровно одна
+/// из `before`/`after` содержит байты `item.text` на границах `item.span` —
+/// спан построен срезом ИЗ НЕЁ (`review.rs`/`context_review.rs`), другая
+/// либо не совпадёт текстом, либо `start`/`end` там не граница символа.
+/// ponytail: если на обоих текстах байтовый диапазон случайно и валиден, и
+/// совпадает по содержимому — берём `before`; ошибается тогда только
+/// позиция (не содержимое), и то лишь когда тексты разошлись по числу
+/// кодовых точек раньше этой позиции. Не наблюдалось на корпусе; поле не
+/// покрыто гейтом паритета (`--cli` не вызывает `--before`, см.
+/// `scripts/test_rust_parity.py::run_cli_parity`) — апгрейд: пронести
+/// сторону явно через `ReviewSpan`, если это когда-нибудь понадобится точно.
+#[cfg(feature = "morphology")]
+fn review_spans_json(
+    spans: &[humanizer_core::review::ReviewSpan],
+    before: &str,
+    after: &str,
+) -> Json {
+    Json::Arr(
+        spans
+            .iter()
+            .map(|s| {
+                let source = if before.get(s.span.start..s.span.end) == Some(s.text.as_str()) {
+                    before
+                } else {
+                    after
+                };
+                let chars = s.span.to_chars(source);
+                Json::Obj(vec![
+                    ("kind", Json::str(s.kind.clone())),
+                    ("start", Json::UInt(chars.start)),
+                    ("end", Json::UInt(chars.end)),
+                    ("text", Json::str(s.text.clone())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Строит [`BeforeView`] целиком: читает `--before`, считает «было/стало» по
+/// чистоте и факт-замок. Единственное место, которому разрешено звать
+/// `Scanner::diff_facts` (см. doc-комментарий модуля и [`BeforeView`]).
+#[cfg(feature = "morphology")]
+fn compute_before_view(
+    scanner: &Scanner,
+    genre: Genre,
+    strict: bool,
+    before_path: &str,
+    text: &str,
+) -> Result<BeforeView, String> {
+    let before_text = read_source(before_path)?;
+    let before_report = scanner.scan(&before_text, genre);
+    let fdiff = scanner.diff_facts(&before_text, text);
+
+    // `scan.py:220-238`: заголовок, вердикт, затем added/swapped/lost/
+    // claims_added/emphasis_lost/soft_added/review — в этом порядке.
+    let mut facts_lines = vec![
+        format!("Факт-замок (против {before_path}):"),
+        format!("  {}", humanizer_core::facts::facts_verdict(&fdiff)),
+    ];
+    for x in &fdiff.added {
+        facts_lines.push(format!("  ✗ новое: {x}"));
+    }
+    for x in &fdiff.swapped {
+        facts_lines.push(format!("  ⚠ числа могли поменяться местами: {x}"));
+    }
+    for x in humanizer_core::facts::visible_losses(&fdiff) {
+        facts_lines.push(format!("  ⚠ потеряно: {x}"));
+    }
+    for x in &fdiff.claims_added {
+        facts_lines.push(format!("  ⚠ утверждение появилось: {x}"));
+    }
+    for x in &fdiff.emphasis_lost {
+        facts_lines.push(format!(
+            "  ℹ снято {x} (шаблонный жирный снимают нарочно, смысловой проверьте)"
+        ));
+    }
+    if !fdiff.soft_added.is_empty() {
+        facts_lines.push(format!(
+            "  ℹ мелкие количества появились: {} (идиомы и пересказ чисел не считаются, \
+             проверьте глазами)",
+            fdiff.soft_added.join(", ")
+        ));
+    }
+    for message in fdiff.review() {
+        facts_lines.push(format!("  ⚠ {message}"));
+    }
+
+    // `scan.py:130`, плюс `truncated` третьим условием (см. doc-комментарий
+    // модуля): усечение роняет прогон НЕЗАВИСИМО от `--strict` и от `ok`.
+    let fail_facts = !fdiff.ok() || (strict && fdiff.requires_review()) || fdiff.truncated;
+    let truncated = fdiff.truncated;
+    let facts_json_value = facts_json(&fdiff, &before_text, text);
+
+    Ok(BeforeView {
+        source: before_path.to_string(),
+        before_score: before_report.score,
+        before_band: before_report.band.as_str(),
+        facts_lines,
+        facts_json: facts_json_value,
+        fail_facts,
+        truncated,
+    })
 }
 
 /// Текстовый отчёт повторяет РАСКЛАДКУ `scan.py` (заголовки, секции, порядок)
@@ -380,7 +699,19 @@ fn report_json(report: &Report, text: &str) -> Json {
 /// расширить интерфейс крейта мимо брифа. Сырые числа отчёта те же, так что
 /// решение пользователя (править/не править) эти строки не меняют. См.
 /// самопроверку в task-10-report.md.
-fn print_text_report(report: &Report, text: &str, source: &str) {
+///
+/// `before_score`/`facts_truncated` — единственные параметры, завязанные на
+/// `--before` (задача 8 этапа 2): сам блок факт-замка (`scan.py:220-238`)
+/// печатает вызывающий `run()` отдельно, ПОСЛЕ этой функции, — он держит
+/// `FactsDiff`, закрытый фичей `morphology`, а эта функция обязана
+/// собираться и без неё.
+fn print_text_report(
+    report: &Report,
+    text: &str,
+    source: &str,
+    before_score: Option<u8>,
+    facts_truncated: bool,
+) {
     println!("=== humanizer-ru scan: {source} ===");
     if report.genre != Genre::Marketing {
         println!(
@@ -395,12 +726,27 @@ fn print_text_report(report: &Report, text: &str, source: &str) {
     if let Some(warning) = &report.warning {
         println!("⚠ {warning}\n");
     }
+    // Не Python-понятие (у `re` нет предела возвратов) — то же место и та
+    // же форма, что у `report.warning` выше: усечение объявлено, а не
+    // спрятано внутри блока факт-замка в конце отчёта (см. doc-комментарий
+    // модуля, «truncated»).
+    if facts_truncated {
+        println!("⚠ {FACTS_TRUNCATED_WARNING}\n");
+    }
 
     for line in humanizer_core::readiness::lines(&report.readiness) {
         println!("{line}");
     }
 
-    println!("ЧИСТОТА: {}/100  [{}]", report.score, report.band.as_str());
+    // `scan.py:154-155`: «было X, стало Y» с `--before`, иначе — просто балл.
+    match before_score {
+        Some(before_score) => println!(
+            "ЧИСТОТА: было {before_score}, стало {}/100  [{}]",
+            report.score,
+            report.band.as_str()
+        ),
+        None => println!("ЧИСТОТА: {}/100  [{}]", report.score, report.band.as_str()),
+    }
     println!("  (≥85 чисто · 60-84 точечная правка · <60 рерайт)");
     if report.penalties.is_empty() {
         println!("  без штрафов");
@@ -480,6 +826,11 @@ fn print_text_report(report: &Report, text: &str, source: &str) {
     }
     println!();
 
+    // Без фичи `morphology` поля заглушки `MorphStats` не существует (см.
+    // doc-комментарий `morph_json`) — весь блок исчезает при сборке, а не
+    // только пропускается в рантайме: `report.morph` там всё равно всегда
+    // `None`, печатать нечего.
+    #[cfg(feature = "morphology")]
     if let Some(m) = &report.morph {
         println!("Морфология:");
         println!(
@@ -541,11 +892,19 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let args = parse_args(&argv)?;
+    // `scan.py:111-112`: `--strict` без `--before` — ошибка использования,
+    // безусловно (`ap.error`, код 2), не зависит от фичи `morphology`.
+    if args.strict && args.before.is_none() {
+        return Err("--strict требует --before".to_string());
+    }
+    // Review Focus 4 плана этапа 2: без фичи `morphology` у `--before` нет
+    // реализации вовсе (`Scanner::diff_facts` не существует) — внятная
+    // ошибка и код 2 ДО чтения файлов, а не ошибка компиляции у хоста.
+    reject_before_without_morphology(&args.before)?;
     let text = read_source(&args.source)?;
 
     // `scan.py`: `if not text.strip() and not args.before: ...; return 0`.
-    // `--before` здесь нет, поэтому условие — просто пустой текст.
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && args.before.is_none() {
         if args.json {
             println!("{{\"empty\":true}}");
         } else {
@@ -558,17 +917,67 @@ fn run() -> Result<ExitCode, String> {
     let report = scanner.scan(&text, args.genre);
     let has_hard_bans = !report.hard_bans.is_empty();
 
+    #[cfg(feature = "morphology")]
+    let before_view: Option<BeforeView> = match &args.before {
+        Some(before_path) => Some(compute_before_view(
+            &scanner,
+            args.genre,
+            args.strict,
+            before_path,
+            &text,
+        )?),
+        None => None,
+    };
+    // `args.before` здесь гарантированно `None` (см. `reject_before_without_morphology`
+    // выше) — ветка существует только затем, чтобы `before_view` был
+    // объявлен одним и тем же типом в обеих сборках (см. doc-комментарий
+    // `BeforeView`).
+    #[cfg(not(feature = "morphology"))]
+    let before_view: Option<BeforeView> = None;
+
+    let fail_facts = before_view.as_ref().is_some_and(|bv| bv.fail_facts);
+
     if args.json {
-        println!("{}", report_json(&report, &text).render());
+        let mut fields = report_json(&report, &text);
+        if let Some(bv) = before_view {
+            if bv.truncated {
+                announce_truncation(&mut fields, FACTS_TRUNCATED_WARNING, "facts");
+            }
+            // `scan.py:134-135`: `out["before"] = {...}; out["facts"] = fdiff.as_dict()`.
+            fields.push((
+                "before",
+                Json::Obj(vec![
+                    ("source", Json::str(bv.source)),
+                    ("score", Json::UInt(bv.before_score as usize)),
+                    ("band", Json::str(bv.before_band)),
+                ]),
+            ));
+            fields.push(("facts", bv.facts_json));
+        }
+        println!("{}", Json::Obj(fields).render());
     } else {
-        print_text_report(&report, &text, &args.source);
+        let before_score = before_view.as_ref().map(|bv| bv.before_score);
+        let facts_truncated = before_view.as_ref().is_some_and(|bv| bv.truncated);
+        print_text_report(&report, &text, &args.source, before_score, facts_truncated);
+        // `scan.py:220-238`: блок факт-замка печатается ПОСЛЕ остального
+        // отчёта, с пустой строкой перед ним (`scan.py:220-221`).
+        if let Some(bv) = &before_view {
+            println!();
+            for line in &bv.facts_lines {
+                println!("{line}");
+            }
+        }
     }
 
-    // `scan.py:main()`, последняя строка: `return 1 if bans else 0` — тот же
-    // код и в тексте, и в JSON-ветке, безусловно и без участия `--strict`
-    // (которого в этой точке уже не бывает: `parse_args` возвращает ошибку
-    // раньше, см. doc-комментарий модуля).
-    Ok(if has_hard_bans {
+    // `scan.py:130` + `fail_facts`, объявленный раньше в этой функции
+    // (`not fdiff.ok or (args.strict and fdiff.requires_review)`, плюс
+    // `FactsDiff::truncated` — решение этого крейта, см. doc-комментарий
+    // модуля): код 2 проверяется ПЕРВЫМ и перекрывает хард-баны, ровно как
+    // ранний `return 2` в Python перекрывает его собственный финальный
+    // `return 1 if bans else 0`.
+    Ok(if fail_facts {
+        ExitCode::from(2)
+    } else if has_hard_bans {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS

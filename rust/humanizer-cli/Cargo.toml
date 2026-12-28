@@ -10,7 +10,24 @@ path = "src/main.rs"
 
 [dependencies]
 # Никаких зависимостей, кроме самого ядра: разбор аргументов и JSON — руками
-# (задача 10, глобальные ограничения брифа). humanizer-core тянется с его
-# умолчальными фичами ("ru", "morphology") — ровно тем набором, что нужен
-# полному Scanner::scan.
-humanizer-core = { path = "../humanizer-core" }
+# (задача 10, глобальные ограничения брифа). "ru" нужен безусловно (без неё
+# `Scanner` не существует вовсе); "morphology" — через СВОЮ фичу ниже, не
+# напрямую: `default-features = false` здесь и форвардинг в `[features]` —
+# единственный способ, которым `--no-default-features` ЭТОГО пакета хоть
+# что-то отключает (задача 8 этапа 2, Review Focus 4 плана). Если тянуть
+# "morphology" прямо в этой строке, она включалась бы всегда, и
+# `cargo test -p humanizer-cli --no-default-features` ничем не отличался бы
+# от обычного прогона — то же самое ломалось бы молча, что чинила задача 10
+# для `humanizer-core`.
+humanizer-core = { path = "../humanizer-core", default-features = false, features = [
+    "ru",
+] }
+
+[features]
+default = ["morphology"]
+# Факт-замок (`--before`) целиком стоит на `Scanner::diff_facts`, которого
+# без фичи ядра `morphology` не существует (см. doc-комментарий `--before`
+# в `src/main.rs`). Без этой фичи бинарь всё равно собирается и сканирует
+# как обычно — `--before` отвечает понятной ошибкой и кодом 2, а не
+# ошибкой компиляции у хоста, который решил собрать минимальный бинарь.
+morphology = ["humanizer-core/morphology"]
