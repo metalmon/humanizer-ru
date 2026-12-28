@@ -176,13 +176,37 @@ jobs:
         working-directory: rust
         run: cargo fmt --check
 
-      - name: Линт (cargo clippy -- -D warnings)
+      - name: Линт (clippy по всему воркспейсу и всем фичам)
         working-directory: rust
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: Юнит- и интеграционные тесты крейтов
+      # Четыре комбинации фич, а не одна: поломка сборки без default-features,
+      # которую нашла задача 9 и чинила задача 10, случилась ровно потому, что
+      # за этой комбинацией не следил никто (ревью ветки, Important 2).
+      # `ru` без `morphology` — отдельный столб: под ним Report::morph равен
+      # None, а unmeasured содержит "nominality".
+      #
+      # Урезанные комбинации гоняются с `-p humanizer-core`, а НЕ по всему
+      # воркспейсу: `humanizer-cli` и `humanizer-parity` тянут ядро с
+      # умолчальными фичами, и при сборке воркспейса целиком унификация фич
+      # возвращает `ru`/`morphology` обратно — `cargo test
+      # --no-default-features` в корне проверяет вовсе не то, что обещает
+      # (измерено: 74 теста в корне против 4 с `-p humanizer-core`).
+      - name: Тесты (фичи по умолчанию, весь воркспейс)
         working-directory: rust
-        run: cargo test
+        run: cargo test --workspace
+
+      - name: Тесты ядра (--no-default-features)
+        working-directory: rust
+        run: cargo test -p humanizer-core --no-default-features
+
+      - name: Тесты ядра (--no-default-features --features ru)
+        working-directory: rust
+        run: cargo test -p humanizer-core --no-default-features --features ru
+
+      - name: Тесты (--all-features — включая serde)
+        working-directory: rust
+        run: cargo test --workspace --all-features
 
       - name: Паритет с Python по всем модулям (test_rust_parity)
         run: python scripts/test_rust_parity.py --all

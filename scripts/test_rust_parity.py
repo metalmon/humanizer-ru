@@ -373,19 +373,6 @@ def _values_equal(py_value, rust_value) -> bool:
     return py_value == rust_value
 
 
-def _values_within(py_value, rust_value, max_diff: float) -> bool:
-    """Поле из `ModuleSpec.tolerant`: |py - rust| <= базовая линия из
-    `rust/PARITY.md`, а не строгое равенство и не общий FLOAT_TOLERANCE —
-    ревью задачи 8 (Critical): морфология сравнивает разбор независимых
-    ранкеров, спецификация прямо называет это измеренным допуском, не
-    точным совпадением. Нечисловые значения — всегда расхождение, не
-    "сошлось по случайности типов"."""
-    try:
-        return abs(float(py_value) - float(rust_value)) <= max_diff
-    except (TypeError, ValueError):
-        return False
-
-
 @dataclass
 class ModuleSpec:
     cases: Callable[[], list[tuple[str, str]]]
@@ -409,6 +396,13 @@ class ModuleSpec:
     # каждом прогоне и валит случай, где |py - rust| больше базовой линии —
     # рост допуска виден в выводе сразу, не через полгода.
     tolerant: dict[str, float] = field(default_factory=dict)
+    # Метка случая -> переопределение `tolerant` для него одного. Нужно там,
+    # где допуск оправдан ОДНИМ случаем, а записанный на весь модуль он
+    # оставил бы поле фактически непроверенным на остальных (ревью ветки,
+    # Minor 4: 138.0 по `noun_verb_ratio` оправдан `[lexical]`, а стоял на
+    # всех одиннадцати синтетических случаях). Тот же стиль объявленной
+    # базовой линии: числа — наблюдённые максимумы, не круглые с запасом.
+    tolerant_by_label: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 # Новый модуль — одна запись здесь.
@@ -470,7 +464,13 @@ MODULES: dict[str, ModuleSpec] = {
         for genre in GENRES
     },
     # Те же пять жанров на 11 синтетических случаях из test_web_parity.py.
-    # Отличие одно: базовая линия `noun_verb_ratio`. Случай `[lexical]` —
+    # Отличие одно: базовая линия `noun_verb_ratio`, и она объявлена ПО
+    # СЛУЧАЯМ, а не на весь модуль (ревью ветки, Minor 4): 138.0 оправдан
+    # ровно одним случаем, а записанный на все одиннадцать оставлял поле на
+    # остальных десяти фактически непроверенным. Теперь модульная линия —
+    # 0.26 (наблюдённый максимум на тех десяти, случай `[repeats]`:
+    # 1.47 против 1.21), а 138.0 поднят только для `[lexical]`.
+    # Случай `[lexical]` —
     # двенадцать повторов одних только словарно НЕИЗВЕСТНЫХ форм, и на двух из
     # них ранжирование предсказанных разборов расходится целиком: «нибудь»
     # (pymorphy3 → VERB «нибыть», rs-morphy4 → ADVB «нибудь») и «за́мок» с
@@ -489,7 +489,8 @@ MODULES: dict[str, ModuleSpec] = {
             cases=_synthetic_cases,
             compute=(lambda text, g=genre: _compute_scan(text, g)),
             rust_module=f"scan:{genre}",
-            tolerant={"score": 0, "nv_penalty": 0, "noun_verb_ratio": 138.0},
+            tolerant={"score": 0, "nv_penalty": 0, "noun_verb_ratio": 0.26},
+            tolerant_by_label={"[lexical]": {"noun_verb_ratio": 138.0}},
         )
         for genre in GENRES
     },
@@ -616,7 +617,9 @@ def run_module(
         # не то же самое, что `exclude` (молчаливое исключение из сверки
         # вообще). Громкая проверка контракта, как у `bitwise` выше: поле,
         # пропавшее с одной из сторон, — расхождение, а не "нечего сравнивать".
-        for fld, max_diff in spec.tolerant.items():
+        case_tolerant = dict(spec.tolerant)
+        case_tolerant.update(spec.tolerant_by_label.get(label, {}))
+        for fld, max_diff in case_tolerant.items():
             if fld not in py or fld not in rust:
                 case_failures.append(
                     f"{label} [{name}.{fld}]: поле для допуска не нашлось "
@@ -624,7 +627,7 @@ def run_module(
                 )
                 continue
             diff = abs(float(py[fld]) - float(rust[fld]))
-            tolerant_observed[fld] = max(tolerant_observed[fld], diff)
+            tolerant_observed[fld] = max(tolerant_observed.get(fld, 0.0), diff)
             if diff > max_diff:
                 case_failures.append(
                     f"{label} [{name}.{fld}]: допуск превышен — |py - rust| = {diff} > "
@@ -933,6 +936,22 @@ def _compare_cli(tag: str, py: dict, rust: dict) -> list[str]:
     if abs(py["score"] - rust["score"]) > CLI_SCORE_TOLERANCE:
         failures.append(f"{tag}: score py={py['score']} rust={rust['score']} "
                          f"(допуск {CLI_SCORE_TOLERANCE}, rust/PARITY.md)")
+    # Имя полосы: когда баллы совпали ТОЧНО, расхождения в названии быть не
+    # может ни по какой уважительной причине — полоса считается от балла.
+    # Без этой строки `Band::as_str` (rust/humanizer-core/src/score.rs) был
+    # не прикрыт вообще: генератор печатает BAND_*_NAME под гейтом, но
+    # сопоставление «вариант -> имя» делается руками, а полоса-прокси выше
+    # сверяет машинные ключи, не русские строки. Переставленные руки
+    # печатали бы «рерайт» на чистом тексте при 995 зелёных случаях
+    # (ревью ветки, Minor 1). Условие на равенство баллов, а не безусловная
+    # сверка: при расхождении балла в пределах допуска полоса законно может
+    # разойтись на отсечках 85/60 — ровно то, из-за чего `band` и попал в
+    # `skip` ниже. Гейт ничего не ослабляет: он только закрывает дыру.
+    if py["score"] == rust["score"] and py["band"] != rust["band"]:
+        failures.append(
+            f"{tag}: band при равном балле {py['score']}: "
+            f"py={py['band']!r} rust={rust['band']!r}"
+        )
 
     py_pen = [p for p in py["penalties"] if not p["reason"].startswith(NV_REASON_PREFIX)]
     rust_pen = [p for p in rust["penalties"] if not p["reason"].startswith(NV_REASON_PREFIX)]
@@ -1031,10 +1050,20 @@ def main() -> int:
             # допуск превышен — иначе дрейф к потолку обнаружится только в
             # момент самого превышения, а не заранее.
             for fld, observed in tolerant_observed.items():
-                baseline = MODULES[name].tolerant[fld]
+                baseline = MODULES[name].tolerant.get(fld)
+                # Переопределения по меткам (`tolerant_by_label`) печатаются
+                # рядом: наблюдённый максимум модуля может прийти именно из
+                # случая с поднятым допуском, и без этой подписи строка
+                # выглядела бы как превышение базовой линии.
+                by_label = {
+                    lbl: tol[fld]
+                    for lbl, tol in MODULES[name].tolerant_by_label.items()
+                    if fld in tol
+                }
+                suffix = f", по случаям {by_label}" if by_label else ""
                 tolerant_report.append(
                     f"  допуск [{name}.{fld}]: наблюдённый максимум {observed} "
-                    f"(базовая линия {baseline}, rust/PARITY.md)"
+                    f"(базовая линия {baseline}{suffix}, rust/PARITY.md)"
                 )
 
         if args.report:
