@@ -22,6 +22,12 @@ fancy-regex = { version = "0.22", optional = true }
 # optional = true и привязана к фиче `morphology` (не к своей собственной,
 # ниже), а не напрямую к `ru`: без неё модуль `morphology` не компилируется.
 rs-morphy4 = { version = "0.1.3", optional = true }
+# Только производные `Serialize`/`Deserialize` на типах отчёта под фичей
+# `serde` (см. ниже). Никакого рантайма: формат выбирает хост. Версия 1
+# уже в дереве воркспейса (`humanizer-parity` тянет serde_json, а
+# `rs-morphy4` — сам serde), в Cargo.lock это serde/serde_derive 1.0.228 —
+# новой версии и нового дубля не появляется.
+serde = { version = "1", optional = true, features = ["derive"] }
 
 [features]
 default = ["ru", "morphology"]
@@ -31,5 +37,13 @@ ru = ["dep:fancy-regex"]
 # Подтягивает "ru": morphology.rs сам зовёт segment::tokenize и
 # lang::ru::rules — обе под фичей "ru" (см. lib.rs), без неё не собрался бы.
 morphology = ["ru", "dep:rs-morphy4"]
-# Сериализация отчётов сканера для хоста.
-serde = []
+# Сериализация отчётов сканера для хоста: `Serialize` на всех типах, которые
+# пересекают границу крейта (Report и всё, что в нём лежит).
+serde = ["dep:serde"]
+
+[dev-dependencies]
+# Только для теста `tests/serde.rs`: доказать, что фича `serde` действительно
+# сериализует `Report`, а не просто объявлена (ревью ветки, Important 1).
+# В поставку не попадает; версия та же, что уже тянет `humanizer-parity`
+# (1.0.151 в Cargo.lock), нового дубля не появляется.
+serde_json = "1"

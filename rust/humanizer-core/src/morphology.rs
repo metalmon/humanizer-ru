@@ -35,6 +35,7 @@ static MORPH: LazyLock<MorphAnalyzer> = LazyLock::new(MorphAnalyzer::default);
 
 /// `morphology.py:MorphStats`.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MorphStats {
     pub nouns: usize,
     /// Глаголы + инфинитивы + деепричастия + причастия как глагольные формы.

@@ -22,7 +22,17 @@
 //!   [`Report::unmeasured`] содержит `"nominality"`: граница измерения
 //!   объявлена, а не замолчана (так же поступает браузерный `docs/scan.js`,
 //!   у которого словаря нет вовсе).
-//! - `serde` — выключена по умолчанию, сериализация отчётов для хоста.
+//! - `serde` — выключена по умолчанию. Добавляет производную `Serialize` на
+//!   все типы, пересекающие границу крейта: [`Report`], [`Band`], [`Genre`],
+//!   [`markers::Span`], [`markers::MarkerHit`], [`markers::MarkerScan`],
+//!   [`readiness::ReadinessHit`], [`readiness::ReadinessScan`] и пять
+//!   структур метрик ([`burstiness::RhythmStats`],
+//!   [`structure::StructureStats`], [`lexical::LexicalStats`],
+//!   [`repeats::RepeatStats`], [`morphology::MorphStats`]). Формат выбирает
+//!   хост: крейт тянет только `serde` с `derive`, без `serde_json` и прочего
+//!   рантайма. `Deserialize` намеренно НЕ производится — потребителя у
+//!   обратного разбора нет, а объявленная, но непроверенная десериализация —
+//!   ровно та же пустая фича, какой `serde` была до этой правки.
 
 #[cfg(feature = "ru")]
 pub mod burstiness;
@@ -79,6 +89,7 @@ mod scanner {
     /// не строка: неизвестный жанр непредставим, разбор строки живёт в CLI
     /// хоста. Умолчание Python (`scan_report` без жанра) — [`Genre::Marketing`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub enum Genre {
         Marketing,
         Academic,
@@ -137,6 +148,18 @@ mod scanner {
         _never: core::convert::Infallible,
     }
 
+    /// `Serialize` для заглушки выше: производную тут взять неоткуда (у
+    /// `Infallible` её нет), а `Option<MorphStats>` в [`Report`] требует
+    /// границы `Serialize` независимо от того, бывает ли `Some`. Тело —
+    /// пустой `match` по невозможному значению: вызов недостижим по типам,
+    /// а не по договорённости.
+    #[cfg(all(not(feature = "morphology"), feature = "serde"))]
+    impl serde::Serialize for MorphStats {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            match self._never {}
+        }
+    }
+
     /// Отчёт сканера — `humanizer_metrics.ScanReport` (поля `as_dict()`).
     ///
     /// Спаны внутри `hard_bans`, `markers` и `readiness` — байтовые смещения
@@ -151,6 +174,7 @@ mod scanner {
     /// Перевод в кодовые точки и UTF-16 —
     /// [`crate::markers::Span::to_chars`] и [`crate::markers::Span::to_utf16`].
     #[derive(Debug, Clone)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct Report {
         /// 0-100, выше = чище.
         pub score: u8,

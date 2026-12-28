@@ -21,6 +21,7 @@ use crate::lang::MarkerKind;
 /// сохраняется), поэтому спаны считаются по тому же тексту, что был передан
 /// в `scan_hard_bans`/`scan_markers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -77,6 +78,7 @@ impl Span {
 /// назван `name` (см. интерфейс задачи 3) и позиции — байтовые, а не
 /// кодоточечные.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MarkerHit {
     pub category: String,
     pub name: String,
@@ -92,6 +94,7 @@ pub struct MarkerHit {
 /// задача 9 обязана поднять этот флаг в `warning`/`unmeasured` отчёта, а
 /// `.1` на стыке двух задач — источник молчаливо забытых полей.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MarkerScan {
     pub hits: Vec<MarkerHit>,
     pub truncated: bool,

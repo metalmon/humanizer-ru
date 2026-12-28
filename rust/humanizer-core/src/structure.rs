@@ -58,6 +58,7 @@ use crate::segment::sentences;
 
 /// Метрики структуры документа (`structure.py:StructureStats`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct StructureStats {
     /// Число непустых абзацев (разделитель — пустая строка).
     pub paragraphs: usize,

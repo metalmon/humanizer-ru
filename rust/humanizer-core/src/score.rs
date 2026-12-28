@@ -68,6 +68,7 @@ use crate::{Analysis, Genre};
 /// Полоса вердикта: `score.py:_band` на порогах `BAND_CLEAN`/`BAND_EDIT`.
 /// Это перечисление, а не строка (см. doc-комментарий модуля).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum Band {
     /// `score >= BAND_CLEAN` — следы ИИ не мешают, не править.
     Clean,

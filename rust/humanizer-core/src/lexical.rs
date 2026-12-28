@@ -26,6 +26,7 @@ use crate::lang::ru::rules::lexical::{LEX_MAX_TOKENS, LEX_WINDOW};
 
 /// Метрики лексического разнообразия текста (`lexical.py:LexicalStats`).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct LexicalStats {
     /// Кириллических словоформ в тексте всего.
     pub tokens: usize,

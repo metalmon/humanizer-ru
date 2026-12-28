@@ -45,6 +45,7 @@ use crate::lexical::is_token_letter;
 
 /// Заметка о повторе фразы между абзацами (`repeats.py:RepeatStats`).
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct RepeatStats {
     /// Словоформ просмотрено (не больше `REPEAT_MAX_TOKENS`).
     pub tokens: usize,

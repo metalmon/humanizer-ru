@@ -23,6 +23,7 @@ use std::sync::LazyLock;
 
 /// Метрики ритма одного текста (`burstiness.py:RhythmStats`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct RhythmStats {
     pub sentences: usize,
     pub words: usize,

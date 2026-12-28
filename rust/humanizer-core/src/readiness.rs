@@ -74,6 +74,7 @@ use crate::markers::{Span, MAX_BACKTRACKS};
 /// диапазон ОРИГИНАЛЬНОГО текста хоста, не `masked`. `char_start` — тот же
 /// старт в кодовых точках (для [`lines`], см. doc-комментарий модуля).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ReadinessHit {
     pub kind: String,
     pub span: Span,
@@ -88,6 +89,7 @@ pub struct ReadinessHit {
 /// обязан трактовать `true` как «список хитов неполон», а не как находку
 /// наравне с остальными.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ReadinessScan {
     pub hits: Vec<ReadinessHit>,
     pub truncated: bool,
