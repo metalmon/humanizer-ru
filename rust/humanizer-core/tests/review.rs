@@ -11,7 +11,7 @@
 #![cfg(feature = "ru")]
 
 use humanizer_core::markers::Span;
-use humanizer_core::review::{describe_review, review_spans, ReviewSpan};
+use humanizer_core::review::{describe_review, review_spans, ReviewScan, ReviewSpan};
 
 #[test]
 fn removed_hedge_is_a_review_span() {
@@ -19,7 +19,11 @@ fn removed_hedge_is_a_review_span() {
     // Python (`review_spans`): один change, kind «возможность», текст —
     // целое предложение (окно −38/+46 символов от совпадения, обрезанное по
     // границе предложения, целиком укладывается в короткий текст).
-    let hits = review_spans("Это, возможно, поможет.", "Это поможет.");
+    let ReviewScan {
+        spans: hits,
+        truncated,
+    } = review_spans("Это, возможно, поможет.", "Это поможет.");
+    assert!(!truncated);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].kind, "возможность");
     assert_eq!(hits[0].text, "Это, возможно, поможет");
@@ -40,10 +44,14 @@ fn repeated_cue_prefers_the_unmatched_one() {
     // (`groups[side][0]`) и получила бы его же — тест должен это отличить
     // от настоящего поведения Python, которое явно предпочитает
     // НЕСОВПАВШИЙ фрагмент: второе вхождение исходника.
-    let hits = review_spans(
+    let ReviewScan {
+        spans: hits,
+        truncated,
+    } = review_spans(
         "Если нет оплаты, заказ отменяется. Если нет оплаты, возврат невозможен.",
         "Если нет оплаты, заказ отменяется.",
     );
+    assert!(!truncated);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].kind, "условие");
     assert_eq!(hits[0].text, "Если нет оплаты, возврат невозможен");
@@ -95,10 +103,14 @@ fn masked_space_suppression_survives_byte_shift() {
     // настоящим Python (`context_changes`/`review_spans`): обе позиции
     // («не» в заглушенном after — байт 28, «не» в тексте хоста after — байт
     // 23) не совпадают, и тем не менее Python не репортит НИ ОДНОГО change.
-    let hits = review_spans(
+    let ReviewScan {
+        spans: hits,
+        truncated,
+    } = review_spans(
         "Без комиссии. Оформим заказ.",
         "`abc` комиссию не берём, оформим заказ.",
     );
+    assert!(!truncated);
     assert!(hits.is_empty(), "{hits:?}");
 }
 
@@ -111,7 +123,11 @@ fn contextual_change_uses_its_own_message() {
     // байтовый спан {0, 35} — те же, что в
     // `tests/context_review.rs::free_service_removed_is_reported`; сообщение
     // сверено настоящим Python (`describe_review`).
-    let hits = review_spans("Доставка бесплатно. Итого 500 рублей.", "Итого 500 рублей.");
+    let ReviewScan {
+        spans: hits,
+        truncated,
+    } = review_spans("Доставка бесплатно. Итого 500 рублей.", "Итого 500 рублей.");
+    assert!(!truncated);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].kind, "бесплатная услуга");
     assert_eq!(hits[0].text, "Доставка бесплатно");

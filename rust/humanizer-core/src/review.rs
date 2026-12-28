@@ -63,30 +63,37 @@
 //! меньше текста на чисто кириллическом вводе (кириллица — 2 байта на
 //! символ в UTF-8).
 //!
-//! # Предел возвратов и честно раскрытый пробел
+//! # Предел возвратов и флаг усечения
 //!
 //! Регексы собраны через `RegexBuilder` с тем же пределом
 //! `crate::markers::MAX_BACKTRACKS`. В отличие от 13 из 14 паттернов
-//! `context_review.rs`, паттерны `REVIEW_RULES` НЕСУТ lookaround
-//! (`(?!…)`/`(?<!…)` — «отрицание», «ограничение», «возможность», три
-//! границы по числу), поэтому `fancy-regex` не может делегировать их
-//! линейному движку `regex`: `.expect()` здесь означал бы ложное
-//! утверждение структурной невозможности `Err`, а не проверенный факт (как
-//! это сделано для 13 паттернов `context_review.rs`). Сам риск исчерпания
-//! при этом низкий: все lookaround здесь — фиксированной короткой длины, без
-//! вложенных квантификаторов (та форма, что даёт экспоненциальный бэктрекинг
-//! у `(a+)+`), но не ДОКАЗАННО невозможный, как для `price` в
-//! `context_review.rs` (там входная длина ограничена 400 кодовыми точками).
-//! Поэтому при `Err` поиск по ЭТОМУ паттерну честно останавливается на уже
-//! найденном (как `markers::find_all`), а не падает и не продолжает вслепую
-//! (`let Ok(x) = found else { break }` без единого следа — тот самый дефект,
-//! узнанный дважды на этапе 1). Публичная сигнатура `Vec<ReviewSpan>` (бриф)
-//! не оставляет места для флага усечения — тот же угол, что `markers.rs`
-//! сознательно отдаёт в `unmeasured`/`warning` ЧЕРЕЗ `Scanner`, а у
-//! `review_spans` своего `Scanner`-пути пока нет (её встраивание — задача
-//! вне этого плана). Раскрыто здесь, а не спрятано: на обычном вводе
-//! (человеческий текст, не мегабайты злонамеренных повторов) это недостижимо
-//! и не наблюдалось ни на одном тесте.
+//! `context_review.rs`, ШЕСТЬ из десяти паттернов `REVIEW_RULES` несут
+//! lookaround (`(?!…)`/`(?<!…)` — «отрицание», «ограничение»,
+//! «возможность» и все три границы по числу: «верхняя граница», «нижняя
+//! граница», «после указанного срока»), поэтому `fancy-regex` не может
+//! делегировать их линейному движку `regex`: `.expect()` здесь означал бы
+//! ложное утверждение структурной невозможности `Err`, а не проверенный
+//! факт (как это сделано для 13 паттернов `context_review.rs`). Сам риск
+//! исчерпания при этом низкий: весь lookaround здесь — фиксированной
+//! короткой длины, без вложенных квантификаторов (та форма, что даёт
+//! экспоненциальный бэктрекинг у `(a+)+`), но не ДОКАЗАННО невозможный, как
+//! для `price` в `context_review.rs` (там входная длина ограничена 400
+//! кодовыми точками).
+//!
+//! Поэтому при `Err` поиск по ЭТОМУ паттерну на ЭТОЙ стороне честно
+//! останавливается на уже найденном — как `markers::find_all` и
+//! `readiness::readiness`, а не как дважды признанный дефектом на этапе 1
+//! `let Ok(x) = found else { break }` без единого следа. Третий источник
+//! того же сигнала в крейте: [`ReviewScan::truncated`] складывается (`|=`,
+//! а не присваивание — усечение на одном правиле или одной стороне не
+//! должно затираться следующим чистым) по всем десяти правилам и обеим
+//! сторонам, по образцу `markers::MarkerScan`/`readiness::ReadinessScan`;
+//! задача 9 сводит все три флага в общую таблицу (`Report::warning`/
+//! `unmeasured`). Срабатывание не воспроизведено ни на одном тесте этого
+//! модуля — намеренно: все lookaround здесь простые, и подогнанный тест на
+//! срабатывание был бы хуже его отсутствия. Полагаться на отсутствие флага
+//! как на доказательство нельзя — только на то, что он СУЩЕСТВУЕТ,
+//! складывается и доходит до вызывающего.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -112,6 +119,23 @@ pub struct ReviewSpan {
     pub span: Span,
     pub before: usize,
     pub after: usize,
+}
+
+/// Результат [`review_spans`] — по образцу `markers::MarkerScan`/
+/// `readiness::ReadinessScan`: `truncated` сигнализирует, что хотя бы одно
+/// правило на хотя бы одной стороне упёрлось в [`MAX_BACKTRACKS`] и не
+/// досмотрело `masked`-тело до конца (см. doc-комментарий модуля,
+/// «Предел возвратов и флаг усечения») — тогда количества вхождений
+/// `ReviewSpan::before`/`ReviewSpan::after`, а значит и сам набор `spans`,
+/// могут быть НЕДОСЧИТАНЫ относительно Python. Названная структура, а не
+/// кортеж `(Vec<ReviewSpan>, bool)` — по той же причине, что и у двух
+/// предшественников: `.1` на стыке с будущим потребителем (задача 6,
+/// `FactsDiff`) — источник молчаливо забытых флагов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct ReviewScan {
+    pub spans: Vec<ReviewSpan>,
+    pub truncated: bool,
 }
 
 fn compile(pattern: &str) -> Regex {
@@ -151,14 +175,15 @@ type Occurrence = (usize, usize, String);
 /// (масочные байтовые координаты — см. doc-комментарий модуля).
 ///
 /// На `Err` (упор в [`MAX_BACKTRACKS`]) поиск по ЭТОМУ паттерну
-/// останавливается на уже найденном — честно раскрытый пробел, см.
-/// doc-комментарий модуля, а не проглоченная ошибка.
+/// останавливается на уже найденном, и вторым элементом возвращается `true`
+/// — честно переданный сигнал (см. [`ReviewScan::truncated`] и
+/// doc-комментарий модуля), а не проглоченная ошибка.
 fn occurrences(
     regex: &Regex,
     body: &str,
     table: &[usize],
     suppress: Option<&HashSet<usize>>,
-) -> Vec<Occurrence> {
+) -> (Vec<Occurrence>, bool) {
     let total_chars = table.len() - 1;
     let byte_to_char = |byte: usize| -> usize {
         table
@@ -170,7 +195,7 @@ fn occurrences(
     for found in regex.find_iter(body) {
         let m = match found {
             Ok(m) => m,
-            Err(_) => break,
+            Err(_) => return (out, true),
         };
         if suppress.is_some_and(|set| set.contains(&m.start())) {
             continue;
@@ -207,7 +232,7 @@ fn occurrences(
         let end = table[new_end_char];
         out.push((start, end, body[start..end].to_string()));
     }
-    out
+    (out, false)
 }
 
 /// Спаны правок между `before` и `after` — `editorial.review_spans`.
@@ -224,7 +249,11 @@ fn occurrences(
 /// `tests/review.rs::repeated_cue_prefers_the_unmatched_one` держит именно
 /// это: первое по порядку вхождение совпало бы с единственным вхождением
 /// другой стороны и прошло бы незамеченным при наивной реализации.
-pub fn review_spans(before: &str, after: &str) -> Vec<ReviewSpan> {
+///
+/// `ReviewScan::truncated` складывается по всем правилам и обеим сторонам
+/// (`|=`, см. doc-комментарий модуля) — усечение на одном правиле не
+/// затирается следующим чистым.
+pub fn review_spans(before: &str, after: &str) -> ReviewScan {
     let texts = (before, after);
     let masked_before = mask_foreign(before);
     let masked_after = mask_foreign(after);
@@ -238,12 +267,16 @@ pub fn review_spans(before: &str, after: &str) -> Vec<ReviewSpan> {
         MaskedOffsets::new(texts.1, bodies[1]),
     ];
 
+    let mut truncated = false;
     let mut changed: Vec<ReviewSpan> = Vec::new();
     for rule in RULES.iter() {
-        let groups: [Vec<Occurrence>; 2] = std::array::from_fn(|side| {
+        let mut groups: [Vec<Occurrence>; 2] = [Vec::new(), Vec::new()];
+        for (side, group) in groups.iter_mut().enumerate() {
             let suppress = (rule.kind == "отрицание" && side == 1).then_some(&equivalent);
-            occurrences(&rule.regex, bodies[side], &tables[side], suppress)
-        });
+            let (occ, trunc) = occurrences(&rule.regex, bodies[side], &tables[side], suppress);
+            truncated |= trunc;
+            *group = occ;
+        }
         if groups[0].len() == groups[1].len() {
             continue;
         }
@@ -279,7 +312,10 @@ pub fn review_spans(before: &str, after: &str) -> Vec<ReviewSpan> {
         before: 0,
         after: 0,
     }));
-    changed
+    ReviewScan {
+        spans: changed,
+        truncated,
+    }
 }
 
 /// Подсказка редактору для одного спана — `editorial.describe_review`.
