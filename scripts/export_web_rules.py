@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -222,6 +223,22 @@ def build() -> dict:
 # нужно. Решения задачи 2 (.superpowers/sdd/2026-12-27-humanizer-rust-core/
 # task-2-brief.md): ровно ДВЕ правки паттерна, литералы SCANNER печатаются
 # неэкранированными с пометкой MarkerKind::Literal (экранирует Rust в задаче 3).
+def pattern_flags(p: re.Pattern) -> str:
+    """Флаги скомпилированного Python-паттерна в порядке i/m/s — том же
+    порядке, что rust_pattern печатает их в префиксе (?...). ASCII/UNICODE
+    не печатаются: fancy-regex юникодный по \\b/\\w без отдельного флага,
+    как и Python re (см. docstring модуля)."""
+    f = p.flags
+    out = ""
+    if f & re.IGNORECASE:
+        out += "i"
+    if f & re.MULTILINE:
+        out += "m"
+    if f & re.DOTALL:
+        out += "s"
+    return out
+
+
 def rust_pattern(pattern: str, flags: str = "i") -> str:
     """(?flags) в начало и \\n -> \\r?\\n вне символьных классов [...] — только
     для РЕГЕКСОВ. Литеральные фразы (MarkerKind::Literal) через эту функцию
@@ -236,6 +253,14 @@ def rust_pattern(pattern: str, flags: str = "i") -> str:
     READINESS печатается с flags="im". `_LINK_DEFINITION`
     (`editorial.py:17-20`, `re.M` БЕЗ `re.IGNORECASE`) печатается с
     flags="m" — единственный регистрозависимый паттерн этого модуля.
+
+    flags="" (пустая строка, R5 ревью задачи 2) — паттерн без единого
+    флага Python (`TOKEN_RE`/`NUMBER_RE`/`QUOTE_RE` из facts.py: ни
+    `re.IGNORECASE`, ни `re.MULTILINE`, ни `re.DOTALL`). Префикс `(?...)`
+    в этом случае не печатается вовсе: `(?)` — невалидный синтаксис и для
+    Python re, и для fancy-regex, а голый паттерн без флагов уже значит
+    то же самое в обоих — регистрозависимо, `.` не берёт `\\n`, `^`/`$`
+    только по границам всей строки.
 
     `_LINK_DEFINITION` — единственный источник, где Python САМ уже пишет
     `\\r?\\n`/`\\r?$` руками (остальные паттерны — только голый `\\n`/`$`,
@@ -265,7 +290,8 @@ def rust_pattern(pattern: str, flags: str = "i") -> str:
             depth -= 1
         out.append(c)
         i += 1
-    return f"(?{flags})" + "".join(out)
+    prefix = f"(?{flags})" if flags else ""
+    return prefix + "".join(out)
 
 
 # rustc отказывается компилировать литерал (в том числе raw-строку — там
@@ -323,13 +349,20 @@ def rust_markers() -> list[tuple[str, str, str, str]]:
 
 
 def build_rust() -> dict:
-    """Дерево для rules.rs. Группы из решения 1 брифа задачи 2 (hard_bans,
-    markers, freq_bans, genre_muted_bans, genre_muted_categories, genres,
-    readiness + function_words), плюс модули констант score/burstiness/
-    structure/lexical/repeats/markdown (решение 1) и morphology + non_russian_*
-    (решение 2 — значения, которые docs/scan.js и hints.js прописывают
-    руками). review/context_review/time_*/day_kind не экспортируются: это
-    facts.py и редакторские подсказки, вне v1 (facts.rs — этап 2)."""
+    """Дерево для rules.rs. Группы из решения 1 брифа задачи 2 этапа 1
+    (hard_bans, markers, freq_bans, genre_muted_bans, genre_muted_categories,
+    genres, readiness + function_words), плюс модули констант score/
+    burstiness/structure/lexical/repeats/markdown (решение 1) и morphology +
+    non_russian_* (решение 2 — значения, которые docs/scan.js и hints.js
+    прописывают руками).
+
+    Задача 2 этапа 2 (факт-замок, .superpowers/sdd/2026-12-28-
+    humanizer-rust-facts/task-2-brief.md) отменяет снятое решение: review
+    (REVIEW_RULES + PROBABILITY), context_review (PATTERNS/COMMANDS/
+    MESSAGES) и time_*/day_kind из facts.py теперь экспортируются — ими
+    пользуются задачи 3-6 того же этапа. PROPER_TAGS не печатается: пять тегов
+    OpenCorpora уже объявлены руками в structure.rs (словарная зависимость,
+    не калибровка проекта), а не второй копией того же текста."""
     return {
         "hard_bans": [(n, rust_pattern(p)) for n, p in markers.HARD_BANS],
         "markers": rust_markers(),
@@ -349,6 +382,47 @@ def build_rust() -> dict:
         # скомпилированного объекта Python, тот же один источник правды, что
         # и у READINESS/LABELS/ACTIONS выше (task-7 review, Important 4).
         "readiness_link_definition": rust_pattern(editorial._LINK_DEFINITION.pattern, "m"),
+        # --- Факт-замок (задача 2 этапа 2) -------------------------------
+        # editorial.py:128 зовёт re.finditer(pattern, body, re.I) в
+        # review_spans — только re.I, без re.MULTILINE (в отличие от READINESS
+        # чуть выше).
+        "review_rules": [(k, rust_pattern(v, "i")) for k, v in editorial.REVIEW_RULES.items()],
+        # Фрагмент (editorial.py:99-100), подставляемый в REVIEW_RULES
+        # ["возможность"] и в facts.HEDGE_RE на месте использования — сам по
+        # себе не компилируется и флагов не несёт (R4 ревью задачи 2).
+        "probability": editorial.PROBABILITY,
+        # context_review.py:48 компилирует весь PATTERNS только через
+        # `re.compile(p, re.I | re.M)` — без исключений по ключу.
+        "context_patterns": [(k, rust_pattern(v, "im")) for k, v in context_review.PATTERNS.items()],
+        "context_commands": list(context_review.COMMANDS.items()),
+        "context_messages": list(context_review.MESSAGES.items()),
+        "time_pattern": rust_pattern(facts.TIME_RE.pattern, pattern_flags(facts.TIME_RE)),
+        # TIME_UNITS/DAY_KIND — фрагменты, собранные в TIME_RE (facts.py:75-77),
+        # сами по себе не скомпилированы и флагов не несут.
+        "time_units": list(facts.TIME_UNITS.items()),
+        "day_kind": list(facts.DAY_KIND.items()),
+        "soft_quantities": sorted(facts.SOFT_QUANTITIES),
+        "hard_numerals": sorted(facts.HARD_NUMERALS),
+        "claim_words": sorted(facts.CLAIM_WORDS),
+        # ALIASES — dict[str, tuple[str, ...]]: несколько алиасов на одно
+        # каноническое имя (R4 ревью задачи 2) — не сводится к (&str, &str)
+        # без потери всех алиасов, кроме первого.
+        "aliases": [(k, list(v)) for k, v in facts.ALIASES.items()],
+        # UNIT_LEMMAS — set, не словарь (R4 ревью задачи 2): sorted() и для
+        # детерминированного порядка, и по аналогии с GENRE_MUTED_* этапа 1.
+        "unit_lemmas": sorted(facts.UNIT_LEMMAS),
+        "month_re": rust_pattern(facts.MONTH_RE.pattern, pattern_flags(facts.MONTH_RE)),
+        "url_re": rust_pattern(facts.URL_RE.pattern, pattern_flags(facts.URL_RE)),
+        "number_re": rust_pattern(facts.NUMBER_RE.pattern, pattern_flags(facts.NUMBER_RE)),
+        "unit_re": rust_pattern(facts.UNIT_RE.pattern, pattern_flags(facts.UNIT_RE)),
+        "hedge_re": rust_pattern(facts.HEDGE_RE.pattern, pattern_flags(facts.HEDGE_RE)),
+        "quote_re": rust_pattern(facts.QUOTE_RE.pattern, pattern_flags(facts.QUOTE_RE)),
+        "structure_re": [(k, rust_pattern(v.pattern, pattern_flags(v))) for k, v in facts.STRUCTURE_RE.items()],
+        "emphasis_re": [(k, rust_pattern(v.pattern, pattern_flags(v))) for k, v in facts.EMPHASIS_RE.items()],
+        "fence_re": rust_pattern(facts.FENCE_RE.pattern, pattern_flags(facts.FENCE_RE)),
+        "line_lead_re": rust_pattern(facts.LINE_LEAD_RE.pattern, pattern_flags(facts.LINE_LEAD_RE)),
+        "part_re": rust_pattern(facts.PART_RE.pattern, pattern_flags(facts.PART_RE)),
+        "token_re": rust_pattern(facts.TOKEN_RE.pattern, pattern_flags(facts.TOKEN_RE)),
         "non_russian_share": NON_RUSSIAN_SHARE,
         "non_russian_warning": NON_RUSSIAN_WARNING,
         "modules": {
@@ -497,6 +571,30 @@ def render_rust() -> str:
     lines.append(
         f"pub const READINESS_LINK_DEFINITION: &str = {rust_str(data['readiness_link_definition'])};\n\n"
     )
+
+    # --- Факт-замок (задача 2 этапа 2) -----------------------------------
+    def str_list(name: str, items: list[str]) -> None:
+        items_src = ", ".join(rust_str(x) for x in items)
+        lines.append(f"pub const {name}: &[&str] = &[{items_src}];\n\n")
+
+    pairs_str_str("REVIEW_RULES", data["review_rules"])
+    lines.append(f"pub const PROBABILITY: &str = {rust_str(data['probability'])};\n\n")
+    pairs_str_str("CONTEXT_PATTERNS", data["context_patterns"])
+    genre_table("CONTEXT_COMMANDS", data["context_commands"])
+    pairs_str_str("CONTEXT_MESSAGES", data["context_messages"])
+    lines.append(f"pub const TIME_PATTERN: &str = {rust_str(data['time_pattern'])};\n\n")
+    pairs_str_str("TIME_UNITS", data["time_units"])
+    pairs_str_str("DAY_KIND", data["day_kind"])
+    str_list("SOFT_QUANTITIES", data["soft_quantities"])
+    str_list("HARD_NUMERALS", data["hard_numerals"])
+    str_list("CLAIM_WORDS", data["claim_words"])
+    genre_table("ALIASES", data["aliases"])
+    str_list("UNIT_LEMMAS", data["unit_lemmas"])
+    for name in ("month_re", "url_re", "number_re", "unit_re", "hedge_re", "quote_re",
+                 "fence_re", "line_lead_re", "part_re", "token_re"):
+        lines.append(f"pub const {name.upper()}: &str = {rust_str(data[name])};\n\n")
+    pairs_str_str("STRUCTURE_RE", data["structure_re"])
+    pairs_str_str("EMPHASIS_RE", data["emphasis_re"])
 
     lines.append(f"pub const NON_RUSSIAN_SHARE: f64 = {data['non_russian_share']!r};\n")
     lines.append(f"pub const NON_RUSSIAN_WARNING: &str = {rust_str(data['non_russian_warning'])};\n\n")
