@@ -374,7 +374,13 @@ pub fn mask_foreign(text: &str) -> String {
 /// банов и маркеров, а не заводить третью реализацию. Живёт здесь, потому что
 /// инвариант «число символов сохраняется» — свойство `mask_foreign`, то есть
 /// этого модуля.
-pub struct MaskedOffsets {
+/// `pub(crate)`, не `pub`: все четыре вызова внутри крейта (`lib.rs`,
+/// `readiness.rs`), инвариант «число символов сохраняется» проверяется
+/// `debug_assert_eq!` (в релизной сборке хоста он скомпилирован прочь), а
+/// `to_text` при его нарушении паникует. Отдавать хосту тип с такими
+/// свойствами незачем: перевод спанов он получает уже сделанным, в
+/// [`crate::Report`] (ревью ветки, Minor 3).
+pub(crate) struct MaskedOffsets {
     masked: Vec<usize>,
     text: Vec<usize>,
 }
@@ -391,7 +397,7 @@ fn char_byte_offsets(s: &str) -> Vec<usize> {
 impl MaskedOffsets {
     /// `masked` обязан быть результатом [`mask_foreign`] от `text` — на этом
     /// держится равенство числа символов.
-    pub fn new(text: &str, masked: &str) -> MaskedOffsets {
+    pub(crate) fn new(text: &str, masked: &str) -> MaskedOffsets {
         debug_assert_eq!(
             text.chars().count(),
             masked.chars().count(),
@@ -410,7 +416,7 @@ impl MaskedOffsets {
     /// regex работает посимвольно над валидным UTF-8), поэтому двоичный
     /// поиск точного офсета в отсортированной таблице обязан найтись — это
     /// не внешний вход, а внутренняя гарантия `fancy-regex`.
-    pub fn to_text(&self, masked_byte: usize) -> (usize, usize) {
+    pub(crate) fn to_text(&self, masked_byte: usize) -> (usize, usize) {
         let idx = self
             .masked
             .binary_search(&masked_byte)

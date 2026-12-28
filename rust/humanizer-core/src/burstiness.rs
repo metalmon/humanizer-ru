@@ -16,6 +16,7 @@
 //! вызывается на уровне `analyze()`, не здесь, как и сказано в задаче).
 
 use crate::lang::ru::rules::burstiness::{STACCATO_MAX_WORDS, STACCATO_MIN_RUN};
+use crate::markers::LINEAR_ENGINE_ONLY;
 use crate::segment::{count_words, sentences};
 use fancy_regex::Regex;
 use std::sync::LazyLock;
@@ -54,8 +55,18 @@ pub struct RhythmStats {
 /// Общий на `burstiness.rs` и `structure.rs` (у обоих статичные простые
 /// паттерны без lookaround/backreference — ошибка здесь это баг в коде, не
 /// во входных данных хоста, см. такой же `compile` в `segment.rs`/`markers.rs`).
+///
+/// Предел возвратов объявлен тем же числом, что в `markers.rs`/`readiness.rs`
+/// — не умолчанием зависимости: порог крейта один на все четыре модуля с
+/// регексами, иначе он молча разъедется с версией `fancy-regex` (ревью
+/// ветки, Important 4). Сегодня он недостижим (линейный движок, см.
+/// [`crate::markers::LINEAR_ENGINE_ONLY`]), но держать его объявленным
+/// дешевле, чем вспоминать про него после первого lookaround.
 pub(crate) fn compile(pattern: &str) -> Regex {
-    Regex::new(pattern).unwrap_or_else(|e| panic!("регекс не скомпилировался: {pattern:?}: {e}"))
+    fancy_regex::RegexBuilder::new(pattern)
+        .backtrack_limit(crate::markers::MAX_BACKTRACKS)
+        .build()
+        .unwrap_or_else(|e| panic!("регекс не скомпилировался: {pattern:?}: {e}"))
 }
 
 /// Реплика диалога: строка начинается (после пробелов) с тире или кавычки —
@@ -69,7 +80,7 @@ pub fn staccato_runs(text: &str) -> (usize, usize) {
     let mut runs: Vec<usize> = Vec::new();
     let unescaped = text.replace('\\', "");
     for line in unescaped.split('\n') {
-        if line.trim().is_empty() || SKIP_LINE_RE.is_match(line).unwrap_or(false) {
+        if line.trim().is_empty() || SKIP_LINE_RE.is_match(line).expect(LINEAR_ENGINE_ONLY) {
             continue;
         }
         let mut cur = 0usize;
@@ -81,7 +92,7 @@ pub fn staccato_runs(text: &str) -> (usize, usize) {
             }
             let last_forbidden = st.chars().next_back().is_some_and(|c| "?!:;".contains(c));
             if n <= STACCATO_MAX_WORDS
-                && !DIALOG_RE.is_match(st).unwrap_or(false)
+                && !DIALOG_RE.is_match(st).expect(LINEAR_ENGINE_ONLY)
                 && !last_forbidden
             {
                 cur += 1;
@@ -106,8 +117,18 @@ pub fn staccato_runs(text: &str) -> (usize, usize) {
 /// даёт CPython через David Gay's dtoa) — форматирование `f64` в Rust тоже
 /// печатает корректно округлённое десятичное представление, поэтому
 /// достаточно отформатировать и распарсить обратно, без ручного round-half-even.
+///
+/// Неразобранная строка — нарушенный инвариант расчёта, а не вход хоста:
+/// сюда приходят только конечные метрики (частные проверенных на ноль
+/// величин), и `inf`/`NaN` среди них недостижимы. Поэтому паника, а не
+/// тихий возврат исходного значения: та же причина, по которой паникует
+/// `score::pyround_int` — молчаливый откат спрятал бы сломанный инвариант и
+/// отдал бы хосту неокруглённое число как округлённое (ревью ветки, Minor 6).
 pub(crate) fn pyround(value: f64, ndigits: usize) -> f64 {
-    format!("{value:.ndigits$}").parse().unwrap_or(value)
+    let formatted = format!("{value:.ndigits$}");
+    formatted
+        .parse()
+        .unwrap_or_else(|_| panic!("нечисловой аргумент округления: {value} -> {formatted:?}"))
 }
 
 /// Используется и `structure.rs` (там же своя пара mean/stdev для абзацев) —

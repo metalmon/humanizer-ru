@@ -47,6 +47,7 @@ use std::sync::LazyLock;
 use fancy_regex::Regex;
 
 use crate::burstiness::{compile, population_stdev, pyround};
+use crate::markers::LINEAR_ENGINE_ONLY;
 use crate::segment::sentences;
 
 // Пороги `PARA_CV_AI`/`PARA_MIN_COUNT`/`LISTICLE_SHARE_AI`/`LISTICLE_MIN_ITEMS`
@@ -97,8 +98,7 @@ const PROPER_TAGS: &[&str] = &["Name", "Surn", "Geox", "Orgn", "Patr"];
 fn find_words(s: &str) -> Vec<&str> {
     WORD_RE
         .find_iter(s)
-        .filter_map(|m| m.ok())
-        .map(|m| m.as_str())
+        .map(|m| m.expect(LINEAR_ENGINE_ONLY).as_str())
         .collect()
 }
 
@@ -157,7 +157,7 @@ fn split_blank_lines(text: &str) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut last = 0usize;
     for found in PARA_SPLIT_RE.find_iter(text) {
-        let Ok(m) = found else { break };
+        let m = found.expect(LINEAR_ENGINE_ONLY);
         pieces.push(&text[last..m.start()]);
         last = m.end();
     }
@@ -216,7 +216,7 @@ fn count_title_case_headings(text: &str) -> usize {
         let looks_like_heading = s.chars().count() <= 80
             && last_ok
             && next_blank
-            && !LIST_RE.is_match(raw).unwrap_or(false);
+            && !LIST_RE.is_match(raw).expect(LINEAR_ENGINE_ONLY);
         if !(is_md_heading || looks_like_heading) {
             continue;
         }
@@ -248,7 +248,7 @@ pub fn is_truncated(text: &str) -> bool {
         return false;
     };
     if last.starts_with('#')
-        || LIST_RE.is_match(last).unwrap_or(false)
+        || LIST_RE.is_match(last).expect(LINEAR_ENGINE_ONLY)
         || last.starts_with('|')
         || last.starts_with('>')
         || last.starts_with("```")
@@ -290,7 +290,7 @@ pub fn structure_stats(text: &str) -> StructureStats {
         .collect();
     let list_items = lines
         .iter()
-        .filter(|ln| LIST_RE.is_match(ln).unwrap_or(false))
+        .filter(|ln| LIST_RE.is_match(ln).expect(LINEAR_ENGINE_ONLY))
         .count();
     let share = if lines.is_empty() {
         0.0

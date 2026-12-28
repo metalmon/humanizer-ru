@@ -40,6 +40,8 @@ use std::sync::LazyLock;
 
 use fancy_regex::Regex;
 
+use crate::markers::LINEAR_ENGINE_ONLY;
+
 // --- Разделители и кавычки (docs/scan.js:142-146) -------------------------
 
 /// Концы предложений: `.` `?` `!` `…`.
@@ -91,7 +93,12 @@ static RZ_INITIALS: LazyLock<HashSet<&'static str>> =
 fn compile(pattern: &str) -> Regex {
     // Паттерны здесь статические и простые (без lookaround/backreference),
     // ошибка компиляции — баг в этом файле, не во входных данных хоста.
-    Regex::new(pattern)
+    // Предел возвратов объявлен тем же числом, что в markers.rs/readiness.rs
+    // /burstiness.rs — порог крейта один на все модули с регексами, а не
+    // умолчание зависимости (ревью ветки, Important 4).
+    fancy_regex::RegexBuilder::new(pattern)
+        .backtrack_limit(crate::markers::MAX_BACKTRACKS)
+        .build()
         .unwrap_or_else(|e| panic!("паттерн segment.rs не скомпилировался: {pattern:?}: {e}"))
 }
 
@@ -142,11 +149,11 @@ fn str_contains_token(hay: &str, token: Option<&str>) -> bool {
 }
 
 fn is_alpha(t: Option<&str>) -> bool {
-    t.is_some_and(|s| RZ_ALPHA.is_match(s).unwrap_or(false))
+    t.is_some_and(|s| RZ_ALPHA.is_match(s).expect(LINEAR_ENGINE_ONLY))
 }
 
 fn is_digit_token(t: Option<&str>) -> bool {
-    t.is_some_and(|s| RZ_DIGIT_CLASS.is_match(s).unwrap_or(false))
+    t.is_some_and(|s| RZ_DIGIT_CLASS.is_match(s).expect(LINEAR_ENGINE_ONLY))
 }
 
 /// `t !== t.toUpperCase() && t === t.toLowerCase()` — семантика
@@ -202,8 +209,7 @@ struct Delim<'a> {
 fn first_token(s: &str) -> Option<&str> {
     RZ_FIRST_TOKEN
         .captures(s)
-        .ok()
-        .flatten()?
+        .expect(LINEAR_ENGINE_ONLY)?
         .get(1)
         .map(|m| m.as_str())
 }
@@ -211,8 +217,7 @@ fn first_token(s: &str) -> Option<&str> {
 fn last_token(s: &str) -> Option<&str> {
     RZ_LAST_TOKEN
         .captures(s)
-        .ok()
-        .flatten()?
+        .expect(LINEAR_ENGINE_ONLY)?
         .get(1)
         .map(|m| m.as_str())
 }
@@ -248,7 +253,7 @@ fn rule_delimiter_right(d: &Delim, _buffer: &str) -> Option<bool> {
         return None;
     }
     (str_contains_token(RZ_DELIMITERS, d.right_token)
-        || RZ_SMILE_PREFIX.is_match(d.right).unwrap_or(false))
+        || RZ_SMILE_PREFIX.is_match(d.right).expect(LINEAR_ENGINE_ONLY))
     .then_some(true)
 }
 
@@ -257,7 +262,7 @@ fn rule_sokr_left(d: &Delim, _buffer: &str) -> Option<bool> {
     if d.text != "." {
         return None;
     }
-    if let Ok(Some(caps)) = RZ_PAIR_SOKR.captures(d.left) {
+    if let Some(caps) = RZ_PAIR_SOKR.captures(d.left).expect(LINEAR_ENGINE_ONLY) {
         let g1 = caps
             .get(1)
             .expect("группа 1 обязательна в RZ_PAIR_SOKR")
@@ -359,9 +364,7 @@ fn rule_dash_right(d: &Delim, _buffer: &str) -> Option<bool> {
     if !str_contains_token(RZ_DASHES, d.right_token) {
         return None;
     }
-    let Ok(Some(m)) = RZ_WORD.find(d.right) else {
-        return None;
-    };
+    let m = RZ_WORD.find(d.right).expect(LINEAR_ENGINE_ONLY)?;
     is_lower_alpha(Some(m.as_str())).then_some(true)
 }
 
@@ -538,7 +541,7 @@ struct Atom<'a> {
 fn atoms_of(s: &str) -> Vec<Atom<'_>> {
     let mut out = Vec::new();
     for caps in RZ_ATOM.captures_iter(s) {
-        let Ok(caps) = caps else { break };
+        let caps = caps.expect(LINEAR_ENGINE_ONLY);
         let m = caps.get(0).expect("матч RZ_ATOM всегда непустой");
         let kind = if caps.get(1).is_some() {
             AtomKind::Ru
@@ -617,7 +620,7 @@ fn rz_join(atoms: &[Atom], k: usize, buffer: &str) -> bool {
         let mut combo = String::with_capacity(buffer.len() + r1.text.len());
         combo.push_str(buffer);
         combo.push_str(r1.text);
-        if RZ_SMILE.is_match(&combo).unwrap_or(false) {
+        if RZ_SMILE.is_match(&combo).expect(LINEAR_ENGINE_ONLY) {
             return true;
         }
         if RZ_ENDINGS.contains(l1.text) && RZ_ENDINGS.contains(r1.text) {
