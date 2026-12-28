@@ -249,11 +249,14 @@ fn version_goes_to_stdout_with_zero() {
 }
 
 #[test]
-fn bare_run_prints_help_instead_of_an_error() {
-    let out = run(&[]);
-    assert!(out.contains("Использование:"), "{out}");
-    assert_eq!(run_stderr(&[]), "", "пустой запуск — не ошибка");
-    assert_eq!(run_status(&[]), 0);
+fn bare_run_is_a_usage_error_like_scan_py() {
+    // scan.py без аргументов: argparse валится на обязательном `source`,
+    // usage в stderr, код 2. Явная `-h`/`--help`/`--version` остаётся
+    // успехом (см. тесты выше) — усечённого до "и так сойдёт" 0 здесь нет.
+    assert_eq!(run(&[]), "", "голый запуск не должен писать в stdout");
+    let err = run_stderr(&[]);
+    assert!(err.contains("Использование:"), "{err}");
+    assert_eq!(run_status(&[]), 2);
 }
 
 #[test]
