@@ -586,17 +586,30 @@ fn facts_json(
 /// `review_spans` в кодовых точках (как и остальной `--json`, см.
 /// doc-комментарий `report_json`) — у [`humanizer_core::review::ReviewSpan`]
 /// нет поля «сторона» (ревью задачи 4 этапа 2, `review.rs`), поэтому сторона
-/// для перевода байт→кодовые точки определяется по содержимому: ровно одна
-/// из `before`/`after` содержит байты `item.text` на границах `item.span` —
-/// спан построен срезом ИЗ НЕЁ (`review.rs`/`context_review.rs`), другая
-/// либо не совпадёт текстом, либо `start`/`end` там не граница символа.
+/// для перевода байт→кодовые точки определяется ПО ПОЛЯМ `before`/`after`
+/// для десяти видов `REVIEW_RULES` (ревью задачи 8, Important) — ТОЧНО, не
+/// эвристикой: `review.rs::describe_review` (строка 336) решает ту же
+/// задачу тем же сравнением `item.after > item.before`, и это тождество, а
+/// не догадка — `editorial.py:138`/`facts.py:382-384` (задача 6 этапа 2)
+/// пропускают вид, у которого счётчики сторон равны, значит для
+/// ДОШЕДШЕГО сюда спана `before != after` всегда, и `after > before`
+/// тождественно «спан построен срезом из `after`».
+///
+/// Для оставшихся семи контекстных видов (`CONTEXT_MESSAGES`,
+/// `review.rs:308-314`/`context_review.rs`) `before == after == 0` ВСЕГДА
+/// (иначе эти счётчики не из чего взять: `review_spans` кладёт туда
+/// константный `0, 0`) — сторону по полям не вывести, остаётся эвристика
+/// по содержимому: ровно одна из `before`/`after` содержит байты
+/// `item.text` на границах `item.span`, спан построен срезом ИЗ НЕЁ.
 /// ponytail: если на обоих текстах байтовый диапазон случайно и валиден, и
-/// совпадает по содержимому — берём `before`; ошибается тогда только
-/// позиция (не содержимое), и то лишь когда тексты разошлись по числу
-/// кодовых точек раньше этой позиции. Не наблюдалось на корпусе; поле не
-/// покрыто гейтом паритета (`--cli` не вызывает `--before`, см.
-/// `scripts/test_rust_parity.py::run_cli_parity`) — апгрейд: пронести
-/// сторону явно через `ReviewSpan`, если это когда-нибудь понадобится точно.
+/// совпадает по содержимому — берём исходный текст; ошибается тогда
+/// только позиция (не содержимое), и то лишь когда тексты разошлись по
+/// числу кодовых точек раньше этой позиции. Не наблюдалось на корпусе;
+/// остаток риска — только эти семь видов, не все семнадцать (ревью задачи
+/// 8, Important) — поле не покрыто гейтом паритета (`--cli` не вызывает
+/// `--before`, см. `scripts/test_rust_parity.py::run_cli_parity`) —
+/// апгрейд: пронести сторону явно через `ReviewSpan`, если контекстным
+/// видам это когда-нибудь понадобится точно.
 #[cfg(feature = "morphology")]
 fn review_spans_json(
     spans: &[humanizer_core::review::ReviewSpan],
@@ -607,7 +620,13 @@ fn review_spans_json(
         spans
             .iter()
             .map(|s| {
-                let source = if before.get(s.span.start..s.span.end) == Some(s.text.as_str()) {
+                let source = if s.after != s.before {
+                    if s.after > s.before {
+                        after
+                    } else {
+                        before
+                    }
+                } else if before.get(s.span.start..s.span.end) == Some(s.text.as_str()) {
                     before
                 } else {
                     after
@@ -622,6 +641,66 @@ fn review_spans_json(
             })
             .collect(),
     )
+}
+
+#[cfg(all(test, feature = "morphology"))]
+mod review_spans_json_tests {
+    use super::*;
+    use humanizer_core::markers::Span;
+    use humanizer_core::review::ReviewSpan;
+
+    /// Ревью задачи 8 (Important): столкновение, построенное ревьюером —
+    /// подстановка ASCII↔кириллица, сохраняющая БАЙТОВУЮ длину префикса
+    /// перед спаном, но не число кодовых точек. Старая эвристика (искать,
+    /// на какой стороне байтовый срез совпадает с `item.text` по
+    /// содержимому) совпала бы на ОБЕИХ сторонах — префиксы разной длины в
+    /// кодовых точках, но спан "WORD" стоит на одном и том же байтовом
+    /// смещении и совпадает текстом в обеих строках — и выбрала бы
+    /// `before` первой веткой `if`, хотя счётчики (`before=0, after=1`)
+    /// однозначно говорят «после» (тождество `review.rs::describe_review`,
+    /// строка 336: `after > before` ⇒ `after`). Без правки этот тест падал
+    /// бы на `start:11,end:15` вместо верных `start:6,end:10`.
+    #[test]
+    fn uses_counts_not_content_match_when_sides_differ() {
+        let before = "AAAAAAAAAA WORD"; // 10 ASCII + пробел = 11 байт/кодовых точек
+        let after = "ммммм WORD"; // 5×2-байтовая кириллица + пробел = 11 байт, 6 кодовых точек
+        assert_eq!(
+            &before[11..15],
+            "WORD",
+            "sanity: спан в «before» тоже «WORD»"
+        );
+        assert_eq!(&after[11..15], "WORD", "sanity: спан в «after» тоже «WORD»");
+
+        let span = ReviewSpan {
+            kind: "условие".to_string(),
+            text: "WORD".to_string(),
+            span: Span { start: 11, end: 15 },
+            before: 0,
+            after: 1,
+        };
+        let json = review_spans_json(std::slice::from_ref(&span), before, after).render();
+        assert!(json.contains("\"start\":6"), "{json}");
+        assert!(json.contains("\"end\":10"), "{json}");
+    }
+
+    /// Контрольная пара: счётчики перевёрнуты (`before=1, after=0`) —
+    /// спан обязан переводиться по `before`, даже при той же коллизии
+    /// содержимого.
+    #[test]
+    fn uses_before_when_before_count_is_larger() {
+        let before = "AAAAAAAAAA WORD";
+        let after = "ммммм WORD";
+        let span = ReviewSpan {
+            kind: "условие".to_string(),
+            text: "WORD".to_string(),
+            span: Span { start: 11, end: 15 },
+            before: 1,
+            after: 0,
+        };
+        let json = review_spans_json(std::slice::from_ref(&span), before, after).render();
+        assert!(json.contains("\"start\":11"), "{json}");
+        assert!(json.contains("\"end\":15"), "{json}");
+    }
 }
 
 /// Строит [`BeforeView`] целиком: читает `--before`, считает «было/стало» по
