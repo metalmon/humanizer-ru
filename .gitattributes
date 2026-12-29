@@ -1,0 +1,8 @@
+# Фикстуры humanizer-cli читаются тестами по байтовым смещениям
+# (`facts_diff(...).as_dict()` сверяет `review_spans` посимвольно/побайтово
+# с Python). `core.autocrlf=true` без этой записи материализует их на
+# Windows с CRLF, и каждый перевод строки до проверяемого спана сдвигает
+# байтовую позицию на единицу — тест зелёный на Linux (CI) и красный на
+# Windows. `eol=lf`, не просто `text`: `core.autocrlf` в checkout
+# побеждает голый `text`, `eol=lf` — нет.
+rust/humanizer-cli/fixtures/* text eol=lf
