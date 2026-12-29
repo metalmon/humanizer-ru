@@ -186,6 +186,33 @@ pub fn parses_grammemes(word: &str) -> Vec<BTreeSet<String>> {
         .collect()
 }
 
+/// То же, что [`parses_grammemes`] (та же проверка на каждый разбор, то же
+/// приведение редких падежей через `Tag::fix_rare_cases`, то же молчание
+/// без паники на незнакомом слове/пустой строке/не-кириллице), но рядом с
+/// граммемами каждого разбора — его часть речи (код OpenCorpora: `NOUN`,
+/// `ADJF`, `PRTS`, ...). `rs_morphy4::Tag` хранит часть речи в отдельном
+/// поле `pos`, не как ещё одну граммему в `grammemes` (см. doc-комментарий
+/// `Tag::grammemes` в `rs-morphy4`: «the part of speech is stored
+/// separately») — `parses_grammemes` её поэтому в принципе не могла бы
+/// отдать, сколько её выход ни проецируй.
+///
+/// Не замена [`parses_grammemes`]: у неё свой потребитель
+/// (`humanizer-gram::numeral`, уже прошедший ревью), и менять её сигнатуру
+/// или поведение ради новой нужды — повод тронуть принятый код без
+/// необходимости. Эта функция — для проверок, которым часть речи самого
+/// разбора важна (`humanizer-gram::agreement`: фильтр пары по части речи
+/// до пересечения грамматических категорий — у многозначного слова вроде
+/// «новых» есть разбор и как прилагательного, и как существительного, и
+/// без части речи их было бы не различить).
+pub fn parses_tagged(word: &str) -> Vec<(String, BTreeSet<String>)> {
+    MORPH
+        .parse(word)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.tag.pos, Tag::fix_rare_cases(&p.tag.grammemes)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +268,32 @@ mod tests {
                     assert!(!grammemes.contains(rare), "{word:?}: {grammemes:?}");
                 }
             }
+        }
+    }
+
+    /// [`parses_tagged`] несёт часть речи рядом с граммемами (которых в
+    /// самих граммемах нет — см. её doc-комментарий) и так же приводит
+    /// редкие падежи, как [`parses_grammemes`] («году» без приведения не
+    /// дал бы `loct» ни на одном разборе — тот же сторож, что у
+    /// `rare_cases_are_normalized_to_basic_ones`, только через новую
+    /// функцию).
+    #[test]
+    fn parses_tagged_carries_pos_and_normalizes_rare_cases() {
+        let parses = parses_tagged("году");
+        assert!(
+            parses
+                .iter()
+                .any(|(pos, g)| pos == "NOUN" && g.contains("loct")),
+            "{parses:?}"
+        );
+    }
+
+    /// То же вырожденное множество входов, что у
+    /// `unknown_word_does_not_panic`, для новой функции.
+    #[test]
+    fn parses_tagged_does_not_panic_on_unknown_input() {
+        for word in ["ззззщщщ", "", "ё", "."] {
+            parses_tagged(word);
         }
     }
 }
