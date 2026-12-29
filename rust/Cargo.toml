@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["humanizer-core", "humanizer-parity", "humanizer-cli"]
+members = ["humanizer-core", "humanizer-parity", "humanizer-cli", "humanizer-gram"]
 
 # Только для НАШИХ бинарей: при сборке крейта в составе чужого проекта
 # действует профиль хоста, а не этот. Символы в релизном бинаре не нужны

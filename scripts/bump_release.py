@@ -142,9 +142,11 @@ VERSION_TARGETS = [
     ("rust/humanizer-core/Cargo.toml", r'\nversion = "([\d.]+)"'),
     ("rust/humanizer-cli/Cargo.toml", r'\nversion = "([\d.]+)"'),
     ("rust/humanizer-parity/Cargo.toml", r'\nversion = "([\d.]+)"'),
+    ("rust/humanizer-gram/Cargo.toml", r'\nversion = "([\d.]+)"'),
     ("rust/Cargo.lock", r'name = "humanizer-core"\nversion = "([\d.]+)"'),
     ("rust/Cargo.lock", r'name = "humanizer-cli"\nversion = "([\d.]+)"'),
     ("rust/Cargo.lock", r'name = "humanizer-parity"\nversion = "([\d.]+)"'),
+    ("rust/Cargo.lock", r'name = "humanizer-gram"\nversion = "([\d.]+)"'),
 ]
 
 

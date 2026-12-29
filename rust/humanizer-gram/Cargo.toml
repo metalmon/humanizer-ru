@@ -1,0 +1,13 @@
+[package]
+name = "humanizer-gram"
+version = "3.34.1"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Только фича "morphology": без граммем проверкам согласования делать
+# нечего. "ru" подтягивается транзитивно (morphology = ["ru", ...] в
+# манифесте ядра), поэтому отдельно не перечислена.
+humanizer-core = { path = "../humanizer-core", default-features = false, features = [
+    "morphology",
+] }
