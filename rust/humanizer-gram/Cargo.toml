@@ -11,3 +11,7 @@ publish = false
 humanizer-core = { path = "../humanizer-core", default-features = false, features = [
     "morphology",
 ] }
+# Единственная внешняя зависимость слоя (задача 5): числа прописью с родом и
+# склонением считаемого существительного. 41 КБ, MIT, без своих зависимостей
+# по умолчанию.
+chislo = "0.3"

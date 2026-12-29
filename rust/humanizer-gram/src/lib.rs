@@ -6,9 +6,9 @@
 //! маскирует чужую разметку и код через
 //! [`humanizer_core::markdown::mask_foreign`], токенизирует маскированный
 //! текст через [`humanizer_core::segment::tokenize_spans`] и прогоняет
-//! токены через правила проверки. Числовое согласование (задача 3) уже
-//! здесь, модулем `numeral`; падежное и цифра-против-прописи приезжают
-//! задачами 4–5.
+//! токены через правила проверки: числовое согласование (задача 3,
+//! модуль `numeral`), падежное согласование (задача 4, модуль
+//! `agreement`) и цифра-против-прописи (задача 5, модуль `spelled`).
 //!
 //! Крейт собирается только с фичей ядра `morphology`: без неё граммемы не
 //! существуют, а находки согласования строить не из чего.
@@ -16,6 +16,7 @@
 mod agreement;
 mod numeral;
 mod prepositions;
+mod spelled;
 
 use humanizer_core::markdown::{mask_foreign, MaskedOffsets};
 use humanizer_core::segment::tokenize_spans;
@@ -70,13 +71,12 @@ pub struct Finding {
 /// правилах, но не паникуем на этом — хост собирается с
 /// `panic = "abort"`), тихо отбрасывается, а не подсвечивает чужой
 /// фрагмент.
-///
-/// Падежное согласование и цифра-против-прописи приезжают задачами 4–5.
 pub fn check(text: &str) -> Vec<Finding> {
     let masked = mask_foreign(text);
     let tokens = tokenize_spans(&masked);
     let mut findings = numeral::check_numerals(&masked, &tokens);
     findings.extend(agreement::check_agreement(&masked, &tokens));
+    findings.extend(spelled::check_spelled(&masked, &tokens));
     let offsets = MaskedOffsets::new(text, &masked);
     findings
         .into_iter()

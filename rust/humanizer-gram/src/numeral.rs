@@ -99,7 +99,7 @@ fn is_three_digit_group(s: &str) -> bool {
 /// которые реально даёт [`tokenize_spans`](humanizer_core::segment::tokenize_spans)
 /// (склейка `rule2112`/`both_int` для `,`/`.`) — произвольные строки сюда не
 /// подаются.
-fn is_numeral_token(s: &str) -> bool {
+pub(crate) fn is_numeral_token(s: &str) -> bool {
     let bytes = s.as_bytes();
     if bytes.is_empty() {
         return false;
@@ -217,6 +217,36 @@ fn token_end((start, tok): &(usize, &str)) -> usize {
     start + tok.len()
 }
 
+/// Индекс последнего токена числовой группы, начинающейся в `tokens[start]`
+/// (который уже должен быть числом — [`is_numeral_token`]). Склеивает
+/// группы разрядов через разделитель («5 000» → индекс токена «000»), тем
+/// же обходом, что раньше жил прямо в [`check_numerals`] — вынесен в
+/// отдельную функцию ради [`crate::spelled`] (задача 5): бриф прямо требует
+/// не заводить второго читателя чисел, который разошёлся бы с этим молча.
+/// Контракт по координатам — тот же, что у [`check_numerals`]: `masked` и
+/// байтовые смещения `tokens` в одних координатах (см. doc-комментарий
+/// `check_numerals`).
+pub(crate) fn numeral_group_last(masked: &str, tokens: &[(usize, &str)], start: usize) -> usize {
+    let mut last = start;
+    while is_plain_digits(tokens[last].1) {
+        let Some(&(next_start, next_tok)) = tokens.get(last + 1) else {
+            break;
+        };
+        if !is_three_digit_group(next_tok) {
+            break;
+        }
+        let gap_start = token_end(&tokens[last]);
+        let Some(gap) = masked.get(gap_start..next_start) else {
+            break;
+        };
+        if !is_single_group_gap(gap) {
+            break;
+        }
+        last += 1;
+    }
+    last
+}
+
 /// Проверяет числовое согласование каждого числительного в `tokens` с
 /// непосредственно следующим токеном.
 ///
@@ -244,23 +274,7 @@ pub(crate) fn check_numerals(masked: &str, tokens: &[(usize, &str)]) -> Vec<Find
             i += 1;
             continue;
         }
-        let mut last = i;
-        while is_plain_digits(tokens[last].1) {
-            let Some(&(next_start, next_tok)) = tokens.get(last + 1) else {
-                break;
-            };
-            if !is_three_digit_group(next_tok) {
-                break;
-            }
-            let gap_start = token_end(&tokens[last]);
-            let Some(gap) = masked.get(gap_start..next_start) else {
-                break;
-            };
-            if !is_single_group_gap(gap) {
-                break;
-            }
-            last += 1;
-        }
+        let last = numeral_group_last(masked, tokens, i);
         let num_end = token_end(&tokens[last]);
         // Падеж самой группы здесь не разбирается (см. doc-комментарий
         // модуля) — но предлог перед группой означает «вероятно, косвенный
