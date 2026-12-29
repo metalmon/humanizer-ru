@@ -132,6 +132,19 @@ VERSION_TARGETS = [
     # Пакет PyPI и карточка реестра MCP: версия та же, что у тега.
     ("pyproject.toml", r'\nversion = "([\d.]+)"'),
     ("server.json", r'"version":\s*"([\d.]+)"'),
+    # Растовый порт. Бинарь печатает env!("CARGO_PKG_VERSION"), а релизный
+    # ассет зовётся humanizer-vX.Y.Z-<цель> — без этих строк файл с именем тега
+    # отвечал бы на --version своей, отставшей версией (3.34.0 против 0.1.0 на
+    # момент заведения гейта). Lock правится вместе с манифестами: иначе
+    # `cargo build --locked` в CI и в выпуске падает на рассинхроне.
+    # Как и у package-lock.json, versions зависимостей не трогаем — регексы
+    # привязаны к именам наших пакетов.
+    ("rust/humanizer-core/Cargo.toml", r'\nversion = "([\d.]+)"'),
+    ("rust/humanizer-cli/Cargo.toml", r'\nversion = "([\d.]+)"'),
+    ("rust/humanizer-parity/Cargo.toml", r'\nversion = "([\d.]+)"'),
+    ("rust/Cargo.lock", r'name = "humanizer-core"\nversion = "([\d.]+)"'),
+    ("rust/Cargo.lock", r'name = "humanizer-cli"\nversion = "([\d.]+)"'),
+    ("rust/Cargo.lock", r'name = "humanizer-parity"\nversion = "([\d.]+)"'),
 ]
 
 

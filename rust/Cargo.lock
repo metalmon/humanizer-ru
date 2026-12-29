@@ -45,14 +45,14 @@ dependencies = [
 
 [[package]]
 name = "humanizer-cli"
-version = "0.1.0"
+version = "3.34.0"
 dependencies = [
  "humanizer-core",
 ]
 
 [[package]]
 name = "humanizer-core"
-version = "0.1.0"
+version = "3.34.0"
 dependencies = [
  "fancy-regex",
  "rs-morphy4",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "humanizer-parity"
-version = "0.1.0"
+version = "3.34.0"
 dependencies = [
  "humanizer-core",
  "itoa",
