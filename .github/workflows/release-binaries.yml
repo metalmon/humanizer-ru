@@ -97,8 +97,15 @@ jobs:
             target: x86_64-unknown-linux-musl
           - os: windows-2022
             target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: aarch64-apple-darwin
+          # macOS из матрицы убран. Маковские ARM-раннеры этому аккаунту не
+          # достаются: три прогона CI подряд отменялись с "The job was not
+          # acquired by Runner of type hosted even after multiple attempts", и
+          # GitHub сам приписывал нехватку мощностей. Ячейка, которая падает
+          # на каждом теге, хуже отсутствующей: она красит выпуск и учит
+          # смотреть на красное как на норму. Компиляция под aarch64-apple-darwin
+          # при этом ПРОВЕРЯЕТСЯ — джобой rust-targets с Linux (ci.yml), там
+          # линковка не нужна. Вернуть цель сюда — одна строка, когда появится
+          # раннер (интеловский мак кросс-сборкой тоже подойдёт).
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
