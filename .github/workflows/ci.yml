@@ -256,10 +256,16 @@ jobs:
           - os: ubuntu-24.04
             target: aarch64-linux-android
             features: "--no-default-features --features ru"
-          - os: macos-latest
+          # Яблочные цели проверяются С LINUX: `cargo check` не линкует, поэтому
+          # ни Xcode, ни SDK, ни маковский раннер для проверки компиляции не
+          # нужны — нужен только std целевой платформы, который rustup ставит на
+          # любой хост. Маковские ARM-раннеры этому аккаунту недоступны (три
+          # прогона подряд: "job was not acquired by Runner of type hosted"),
+          # и держать на них проверку, которой они не требуются, нечем оправдать.
+          - os: ubuntu-24.04
             target: aarch64-apple-darwin
             features: ""
-          - os: macos-latest
+          - os: ubuntu-24.04
             target: aarch64-apple-ios
             features: "--no-default-features --features ru"
           - os: windows-2022
