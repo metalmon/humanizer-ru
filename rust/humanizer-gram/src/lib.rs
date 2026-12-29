@@ -13,6 +13,7 @@
 //! Крейт собирается только с фичей ядра `morphology`: без неё граммемы не
 //! существуют, а находки согласования строить не из чего.
 
+mod agreement;
 mod numeral;
 
 use humanizer_core::markdown::{mask_foreign, MaskedOffsets};
@@ -73,7 +74,8 @@ pub struct Finding {
 pub fn check(text: &str) -> Vec<Finding> {
     let masked = mask_foreign(text);
     let tokens = tokenize_spans(&masked);
-    let findings = numeral::check_numerals(&masked, &tokens);
+    let mut findings = numeral::check_numerals(&masked, &tokens);
+    findings.extend(agreement::check_agreement(&masked, &tokens));
     let offsets = MaskedOffsets::new(text, &masked);
     findings
         .into_iter()
