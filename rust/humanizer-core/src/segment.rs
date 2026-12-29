@@ -658,6 +658,12 @@ fn rz_join(atoms: &[Atom], k: usize, buffer: &str) -> bool {
 /// нужно byte-смещение каждого токена в исходном тексте — чтобы указывать
 /// место находки, а не только её текст. `tokenize` — тот же обход без
 /// смещений, выражен через эту функцию, чтобы обход текста остался один.
+///
+/// Без `#[cfg(feature = "morphology")]`, в отличие от `tokenize`: модуль
+/// `segment` целиком уже под фичей `"ru"` (не требует словаря `rs-morphy4`,
+/// только `fancy-regex`), а сама функция не зовёт ничего морфологического —
+/// ограничивать её `morphology` незачем, `humanizer-gram` должен дотянуться
+/// до неё и без этой фичи.
 pub fn tokenize_spans(text: &str) -> Vec<(usize, &str)> {
     let atoms = atoms_of(text);
     let mut tokens = Vec::new();
