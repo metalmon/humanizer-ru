@@ -15,7 +15,7 @@
 
 mod numeral;
 
-use humanizer_core::markdown::mask_foreign;
+use humanizer_core::markdown::{mask_foreign, MaskedOffsets};
 use humanizer_core::segment::tokenize_spans;
 
 /// Вид находки: какую проверку согласования она описывает.
@@ -57,11 +57,30 @@ pub struct Finding {
 /// Проверяет согласование в тексте и возвращает находки.
 ///
 /// Маскирует чужую разметку и код (цитаты, инлайн-код — см.
-/// [`mask_foreign`]), затем токенизирует результат со смещениями в
-/// исходный `text` и прогоняет токены через правила проверки. Падежное
-/// согласование и цифра-против-прописи приезжают задачами 4–5.
+/// [`mask_foreign`]), токенизирует результат и прогоняет токены через
+/// правила проверки — они все работают в координатах `masked`, не
+/// `text` (`mask_foreign` сохраняет число символов, но не байтов).
+/// Перед возвратом каждая находка переводится обратно в байтовые
+/// смещения `text` через [`MaskedOffsets`] — тем же механизмом, которым
+/// `humanizer-core` переводит спаны банов и маркеров
+/// ([`humanizer_core::markers`]). Находка, чьё смещение не лежит на
+/// границе символа `masked` (не должно случаться при корректных
+/// правилах, но не паникуем на этом — хост собирается с
+/// `panic = "abort"`), тихо отбрасывается, а не подсвечивает чужой
+/// фрагмент.
+///
+/// Падежное согласование и цифра-против-прописи приезжают задачами 4–5.
 pub fn check(text: &str) -> Vec<Finding> {
     let masked = mask_foreign(text);
     let tokens = tokenize_spans(&masked);
-    numeral::check_numerals(text, &tokens)
+    let findings = numeral::check_numerals(&masked, &tokens);
+    let offsets = MaskedOffsets::new(text, &masked);
+    findings
+        .into_iter()
+        .filter_map(|f| {
+            let start = offsets.to_text_checked(f.start)?.0;
+            let end = offsets.to_text_checked(f.end)?.0;
+            Some(Finding { start, end, ..f })
+        })
+        .collect()
 }

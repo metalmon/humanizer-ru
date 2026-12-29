@@ -374,13 +374,15 @@ pub fn mask_foreign(text: &str) -> String {
 /// банов и маркеров, а не заводить третью реализацию. Живёт здесь, потому что
 /// инвариант «число символов сохраняется» — свойство `mask_foreign`, то есть
 /// этого модуля.
-/// `pub(crate)`, не `pub`: все четыре вызова внутри крейта (`lib.rs`,
-/// `readiness.rs`), инвариант «число символов сохраняется» проверяется
-/// `debug_assert_eq!` (в релизной сборке хоста он скомпилирован прочь), а
-/// `to_text` при его нарушении паникует. Отдавать хосту тип с такими
-/// свойствами незачем: перевод спанов он получает уже сделанным, в
-/// [`crate::Report`] (ревью ветки, Minor 3).
-pub(crate) struct MaskedOffsets {
+///
+/// `pub`, не `pub(crate)`: задача 3 слоя `humanizer-gram` строит `Finding` из
+/// смещений токенов над `mask_foreign(text)` — тот же класс задачи, что уже
+/// решали `lib.rs`/`readiness.rs`/`review.rs` внутри этого крейта, и заводить
+/// четвёртую копию перевода в соседнем крейте незачем. `to_text` при этом
+/// остаётся внутренним ([`Self::to_text_checked`] — публичная,
+/// непаникующая версия для чужого крейта, где контракт «офсет лежит на
+/// границе символа» не гарантирован построением).
+pub struct MaskedOffsets {
     masked: Vec<usize>,
     text: Vec<usize>,
 }
@@ -404,7 +406,7 @@ pub(crate) fn char_byte_offsets(s: &str) -> Vec<usize> {
 impl MaskedOffsets {
     /// `masked` обязан быть результатом [`mask_foreign`] от `text` — на этом
     /// держится равенство числа символов.
-    pub(crate) fn new(text: &str, masked: &str) -> MaskedOffsets {
+    pub fn new(text: &str, masked: &str) -> MaskedOffsets {
         debug_assert_eq!(
             text.chars().count(),
             masked.chars().count(),
@@ -422,13 +424,31 @@ impl MaskedOffsets {
     /// Совпадение regex всегда приходится на границу символа `masked` (сам
     /// regex работает посимвольно над валидным UTF-8), поэтому двоичный
     /// поиск точного офсета в отсортированной таблице обязан найтись — это
-    /// не внешний вход, а внутренняя гарантия `fancy-regex`.
+    /// не внешний вход, а внутренняя гарантия `fancy-regex`. `pub(crate)`,
+    /// не публичная: паникует на офсете не с границы символа, а это
+    /// гарантируется только вызовами внутри крейта (regex поверх `masked`).
+    /// Чужому крейту отдаём [`Self::to_text_checked`].
     pub(crate) fn to_text(&self, masked_byte: usize) -> (usize, usize) {
         let idx = self
             .masked
             .binary_search(&masked_byte)
             .expect("офсет совпадения всегда на границе символа masked");
         (self.text[idx], idx)
+    }
+
+    /// Та же проекция, что внутренний `to_text`, но без паники на офсете не
+    /// с границы символа — `None` вместо `.expect(...)`.
+    ///
+    /// Публична ради `humanizer-gram` (соседний крейт): токены там приходят
+    /// не из самого́ `fancy-regex`-совпадения над `masked`, а из
+    /// `tokenize_spans`, и чужой код собирается с `panic = "abort"` —
+    /// `to_text` с его `.expect(...)` отдавать наружу нельзя (это ровно та
+    /// ошибка с публичной паникой, которую здесь уже один раз чинили сменой
+    /// сигнатуры). `masked_byte` вне границы символа `masked` (в т.ч. за
+    /// концом строки) возвращает `None`, а не падает.
+    pub fn to_text_checked(&self, masked_byte: usize) -> Option<(usize, usize)> {
+        let idx = self.masked.binary_search(&masked_byte).ok()?;
+        self.text.get(idx).map(|&byte| (byte, idx))
     }
 }
 

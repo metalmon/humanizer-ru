@@ -146,14 +146,22 @@ fn token_end((start, tok): &(usize, &str)) -> usize {
 /// Проверяет числовое согласование каждого числительного в `tokens` с
 /// непосредственно следующим токеном.
 ///
-/// `tokens` — результат `tokenize_spans` над уже маскированным текстом
-/// (см. [`crate::check`]); `text` — исходный текст хоста, из которого
-/// вырезается сырое числовое значение (нужен для `normalize_number`:
+/// `masked` и `tokens` — результат `mask_foreign`/`tokenize_spans` (см.
+/// [`crate::check`]): `tokens` — срезы `masked`, их байтовые смещения
+/// считаются В ТЕХ ЖЕ координатах, что и `masked`, а НЕ координатах
+/// текста хоста (`mask_foreign` сохраняет число символов, но не байтов —
+/// `GAP` занимает в UTF-8 два байта, маскируемый символ мог занимать
+/// один). Поэтому здесь `masked` режется только смещениями из `tokens` —
+/// это внутренне согласованная пара координат; перевод в координаты
+/// хоста делает вызывающая сторона ([`crate::check`]) ПОСЛЕ этого вызова,
+/// через `humanizer_core::markdown::MaskedOffsets`.
+///
+/// `masked` нужен (помимо самих токенов) для `normalize_number`:
 /// токенизатор рвёт «5 000» на два токена «5» и «000», а группа разрядов
-/// нужна целиком). Числительное может быть растянуто на несколько токенов
+/// нужна целиком. Числительное может быть растянуто на несколько токенов
 /// через разделитель группы разрядов — склеивается здесь же, по байтовому
 /// зазору между токенами.
-pub(crate) fn check_numerals(text: &str, tokens: &[(usize, &str)]) -> Vec<Finding> {
+pub(crate) fn check_numerals(masked: &str, tokens: &[(usize, &str)]) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -171,7 +179,7 @@ pub(crate) fn check_numerals(text: &str, tokens: &[(usize, &str)]) -> Vec<Findin
                 break;
             }
             let gap_start = token_end(&tokens[last]);
-            let Some(gap) = text.get(gap_start..next_start) else {
+            let Some(gap) = masked.get(gap_start..next_start) else {
                 break;
             };
             if !is_single_group_gap(gap) {
@@ -181,7 +189,7 @@ pub(crate) fn check_numerals(text: &str, tokens: &[(usize, &str)]) -> Vec<Findin
         }
         let num_end = token_end(&tokens[last]);
         if let (Some(num_text), Some(&(noun_start, noun_tok))) =
-            (text.get(num_start..num_end), tokens.get(last + 1))
+            (masked.get(num_start..num_end), tokens.get(last + 1))
         {
             if is_cyrillic_word(noun_tok) {
                 if let Some(required) = expected_form(num_text) {
