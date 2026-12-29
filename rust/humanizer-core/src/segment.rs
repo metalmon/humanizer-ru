@@ -653,8 +653,12 @@ fn rz_join(atoms: &[Atom], k: usize, buffer: &str) -> bool {
 /// склейки проверяет смежность байтовых смещений (`glued`), поэтому вместо
 /// накопления `String` здесь достаточно двигать границы `[buf_start,
 /// buf_end)` и в конце резать `text` один раз на токен — без копий.
-#[cfg(feature = "morphology")]
-pub(crate) fn tokenize(text: &str) -> Vec<&str> {
+///
+/// Публична ради `humanizer-gram` (соседний крейт): проверкам согласования
+/// нужно byte-смещение каждого токена в исходном тексте — чтобы указывать
+/// место находки, а не только её текст. `tokenize` — тот же обход без
+/// смещений, выражен через эту функцию, чтобы обход текста остался один.
+pub fn tokenize_spans(text: &str) -> Vec<(usize, &str)> {
     let atoms = atoms_of(text);
     let mut tokens = Vec::new();
     let mut buf_start = 0usize;
@@ -670,16 +674,24 @@ pub(crate) fn tokenize(text: &str) -> Vec<&str> {
             continue;
         }
         if have_buf {
-            tokens.push(&text[buf_start..buf_end]);
+            tokens.push((buf_start, &text[buf_start..buf_end]));
         }
         buf_start = a.start;
         buf_end = a.start + a.text.len();
         have_buf = true;
     }
     if have_buf {
-        tokens.push(&text[buf_start..buf_end]);
+        tokens.push((buf_start, &text[buf_start..buf_end]));
     }
     tokens
+}
+
+#[cfg(feature = "morphology")]
+pub(crate) fn tokenize(text: &str) -> Vec<&str> {
+    tokenize_spans(text)
+        .into_iter()
+        .map(|(_, tok)| tok)
+        .collect()
 }
 
 /// Счёт слов в предложении — порт `countWords` (`docs/scan.js:293-302`),
@@ -711,4 +723,17 @@ pub fn count_words(sentence: &str) -> usize {
         words += 1;
     }
     words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenize_spans_offsets_point_into_the_text() {
+        let text = "Уважаемый Иван, 5 экземпляров";
+        for (at, tok) in tokenize_spans(text) {
+            assert_eq!(&text[at..at + tok.len()], tok);
+        }
+    }
 }

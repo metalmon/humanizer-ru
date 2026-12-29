@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use rs_morphy4::{MorphAnalyzer, Parse};
+use rs_morphy4::{MorphAnalyzer, Parse, Tag};
 
 use crate::burstiness::pyround;
 use crate::lang::ru::rules::morphology::{NOMINAL_SUFFIXES, NOUN, VERBAL};
@@ -160,4 +160,63 @@ pub(crate) fn first_parse_grammemes(word: &str) -> BTreeSet<String> {
     first_parse(word)
         .map(|p| p.tag.grammemes)
         .unwrap_or_default()
+}
+
+/// Граммемы ВСЕХ разборов слова, в порядке `rs-morphy4` — `[set(p.tag.grammemes)
+/// for p in m.parse(w)]` в Python. Нужна `humanizer-gram` (соседний крейт):
+/// в отличие от `first_parse_grammemes`, ограниченного первым, самым
+/// вероятным разбором, проверки согласования обязаны видеть ВСЕ возможные
+/// прочтения многозначного слова, иначе будут ложно отвергать корректный
+/// текст по форме, которую `rs-morphy4` отранжировал не первой.
+///
+/// `rs-morphy4` не зовёт `Tag::fix_rare_cases` сама (`parse()` отдаёт
+/// `loc2`/`gen2`/`acc2`/`voct` как есть) — здесь оно применено к каждому
+/// разбору: без приведения «году» не даёт ни одного `loct` ни в одном
+/// разборе, хотя именно он нужен проверкам согласования.
+///
+/// Пустой вектор, если слово не разбирается вовсе (`MORPH.parse` вернула
+/// ошибку или пустой список — например, на пустой строке); не паникует ни
+/// на пустом вводе, ни на не-кириллице, ни на одной пунктуации.
+pub fn parses_grammemes(word: &str) -> Vec<BTreeSet<String>> {
+    MORPH
+        .parse(word)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| Tag::fix_rare_cases(&p.tag.grammemes))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rare_cases_are_normalized_to_basic_ones() {
+        let parses = parses_grammemes("году");
+        assert!(parses.iter().any(|g| g.contains("loct")), "{parses:?}");
+    }
+
+    /// Четыре входа без хорошего разбора: незнакомое слово, пустая строка,
+    /// одна буква, одна пунктуация. Утверждение «каждый набор граммем
+    /// непуст» (как было написано в брифе) здесь фактически ложно, не
+    /// тавтология: проверено запуском (`cargo test ... -- --nocapture`) —
+    /// `"."` разбирается в спецтокен PNCT, `"ё"` падает в `Tag::default()`
+    /// (крайний случай `patterns::parse` в `rs-morphy4`), и оба отдают ОДИН
+    /// разбор с ПУСТЫМ набором граммем, а не непустой и не пустой вектор.
+    /// Утверждаем вместо этого то, что действительно верно для каждого
+    /// разбора, который отсюда выходит: редкие коды падежа, которые
+    /// `Tag::fix_rare_cases` обязана снять (`gen1`/`gen2`/`acc1`/`acc2`/
+    /// `loc1`/`loc2`/`voct`), наружу не просачиваются. Паника проверяется
+    /// самим фактом завершения теста.
+    #[test]
+    fn unknown_word_does_not_panic() {
+        const RARE: [&str; 7] = ["gen1", "gen2", "acc1", "acc2", "loc1", "loc2", "voct"];
+        for word in ["ззззщщщ", "", "ё", "."] {
+            for grammemes in parses_grammemes(word) {
+                for rare in RARE {
+                    assert!(!grammemes.contains(rare), "{word:?}: {grammemes:?}");
+                }
+            }
+        }
+    }
 }

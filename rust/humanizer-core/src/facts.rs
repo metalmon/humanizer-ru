@@ -444,7 +444,10 @@ fn normalize_url(raw: &str) -> String {
 /// ограничивает длину цифровой строки сверху, и вход хоста не должен падать
 /// на переполнении там, где Python (`int`, произвольная точность) не упал
 /// бы никогда.
-fn normalize_number(raw: &str) -> String {
+///
+/// Публична ради `humanizer-gram` (соседний крейт): только видимость
+/// меняется, поведение то же самое.
+pub fn normalize_number(raw: &str) -> String {
     let mut value: String = raw
         .chars()
         .filter(|&c| !matches!(c, ' ' | '\u{a0}' | '\u{202f}'))
