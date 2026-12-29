@@ -12,6 +12,9 @@ humanizer-core = { path = "../humanizer-core", default-features = false, feature
     "morphology",
 ] }
 # Единственная внешняя зависимость слоя (задача 5): числа прописью с родом и
-# склонением считаемого существительного. 41 КБ, MIT, без своих зависимостей
-# по умолчанию.
-chislo = "0.3"
+# склонением считаемого существительного. Нужны только целые
+# (`int_to_words`/`int_to_words_gender`) — дефолтная фича "decimal" тянет
+# `rust_decimal` (а с ним ещё `arrayvec`/`num-traits`/`autocfg`, измерено
+# `cargo tree`/`Cargo.lock` при ревью задачи 5, раунд 1, Important), здесь не
+# используется вовсе. Без неё остаётся один крейт.
+chislo = { version = "0.3", default-features = false }
