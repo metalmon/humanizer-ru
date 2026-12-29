@@ -15,6 +15,7 @@
 
 mod agreement;
 mod numeral;
+mod prepositions;
 
 use humanizer_core::markdown::{mask_foreign, MaskedOffsets};
 use humanizer_core::segment::tokenize_spans;
