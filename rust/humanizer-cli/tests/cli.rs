@@ -371,6 +371,7 @@ fn help_goes_to_stdout_with_zero() {
         assert!(out.contains("marketing"), "{flag}: {out}");
         assert!(out.contains("--strict"), "{flag}: {out}");
         assert!(out.contains("--before"), "{flag}: {out}");
+        assert!(out.contains("--grammar"), "{flag}: {out}");
         assert!(out.contains("rust/README.md"), "{flag}: {out}");
         assert_eq!(run_stderr(&[flag]), "", "справка не должна идти в stderr");
         assert_eq!(run_status(&[flag]), 0, "{flag}: справка — успех, не ошибка");
@@ -505,4 +506,108 @@ fn review_spans_in_json_match_python_field_for_field() {
         r#""text":"3 рабочих дня","before":0,"after":1}]"#,
     );
     assert!(out.contains(expected), "ожидалось {expected}\nв {out}");
+}
+
+// --- `--grammar` (задача 7 этапа 3): слой проверки согласования -----------
+//
+// `humanizer-gram` сам целиком стоит на фиче ядра `morphology`, поэтому
+// `--grammar` осмыслен только под ней (умолчание этого бинаря); без неё флаг
+// обязан отвечать понятной ошибкой и кодом 2, а не собираться молча без
+// реализации или игнорировать флаг без предупреждения (см. тест
+// `grammar_without_morphology_feature_errors_clearly` ниже и зеркальный
+// тест для `--before`).
+//
+// `fixtures/numeral.txt` — тот же текст, что в
+// `humanizer-gram/tests/check.rs::findings_spans_point_into_the_host_text`
+// (не придуман заново для этого слоя): «5 экземпляр» без согласования в
+// числе, ровно одна находка.
+
+#[cfg(feature = "morphology")]
+#[test]
+fn grammar_flag_reports_findings_in_codepoints() {
+    // Позиции CLI — КОДОВЫЕ ТОЧКИ, как у `scan.py --json`; спаны крейта —
+    // байтовые (доккомент `humanizer-gram`). Текст фикстуры — ASCII-цифра
+    // плюс кириллица: байтовое и кодовое смещение «5 экземпляр» расходятся
+    // (кириллица — по 2 байта на символ), так что совпадение по НЕВЕРНЫМ
+    // байтовым координатам тест бы не прошло — только перевод через
+    // `Span::to_chars` даёт `start:9,end:20`.
+    let out = run(&["--grammar", "--json", "fixtures/numeral.txt"]);
+    let keys = top_level_keys(&out);
+    assert!(keys.iter().any(|k| k == "grammar"), "{out}");
+    assert!(
+        out.contains(r#""grammar":[{"kind":"numeral_agreement","start":9,"end":20,"parse_rank":"#),
+        "{out}"
+    );
+}
+
+#[cfg(feature = "morphology")]
+#[test]
+fn grammar_flag_adds_section_to_text_report() {
+    // Текстовый режим: раздел с фрагментом, который не сошёлся, и видом
+    // находки — без флага такого раздела нет вовсе (см. тест ниже).
+    let out = run(&["--grammar", "fixtures/numeral.txt"]);
+    assert!(out.contains("Грамматика"), "{out}");
+    assert!(out.contains("numeral_agreement"), "{out}");
+    assert!(out.contains("5 экземпляр"), "{out}");
+}
+
+#[cfg(feature = "morphology")]
+#[test]
+fn grammar_findings_do_not_change_exit_code() {
+    // Решение брифа: слой согласования не назначает строгость, решает
+    // хост — находки `--grammar` не входят ни в `fail_facts`, ни в
+    // `has_hard_bans`. `numeral.txt` без хард-банов и без `--before`
+    // обязан остаться кодом 0, даже когда находка есть.
+    assert_eq!(run_status(&["--grammar", "fixtures/numeral.txt"]), 0);
+    assert_eq!(run_status(&["fixtures/numeral.txt"]), 0);
+}
+
+#[cfg(feature = "morphology")]
+#[test]
+fn grammar_flag_finds_nothing_in_clean_text() {
+    let out = run(&["--grammar", "--json", "fixtures/clean.txt"]);
+    assert!(out.contains(r#""grammar":[]"#), "{out}");
+    let text = run(&["--grammar", "fixtures/clean.txt"]);
+    assert!(text.contains("Грамматика"), "{text}");
+    assert!(text.contains("✓ чисто"), "{text}");
+}
+
+#[cfg(not(feature = "morphology"))]
+#[test]
+fn grammar_without_morphology_feature_errors_clearly() {
+    // Та же форма, что `before_without_morphology_feature_errors_clearly`:
+    // внятное сообщение и код 2, НЕ ошибка компиляции хоста и НЕ молчаливый
+    // no-op (этот класс отказа чинился шесть раз за прошлый этап —
+    // проверка не состоялась, а программа отрапортовала успех).
+    let err = run_stderr(&["--grammar", "fixtures/clean.txt"]);
+    assert!(err.contains("--grammar"), "{err}");
+    assert!(err.contains("morphology"), "{err}");
+    assert_eq!(run_status(&["--grammar", "fixtures/clean.txt"]), 2);
+}
+
+// --- Без `--grammar` вывод не меняется ни на байт --------------------------
+//
+// Эталоны `fixtures/golden_no_grammar.{json,txt}` сняты ДО этой правки
+// (отчёт задачи 7) живым прогоном бинаря на тех же аргументах и фикстурах,
+// что и ниже — не придуманы. Сравнение побайтовое (`==` всей строки, не
+// `contains`): решение брифа — без флага состав и порядок полей, разделов и
+// пробелов обязаны остаться теми же, что были.
+
+// Эталоны сняты на умолчательной сборке (фича `morphology` включена) — без
+// неё `morph` в `--json` и раздел «Морфология:» в тексте расходятся с ними
+// по другой, уже известной причине (задача 8 этапа 2), так что сравнение
+// гоняется только здесь, как и у `--before` (`json_without_before_is_unchanged_without_morphology_feature`
+// проверяет тот же инвариант для СВОЕЙ сборки отдельно).
+#[cfg(feature = "morphology")]
+#[test]
+fn json_output_without_grammar_flag_is_byte_identical_to_before() {
+    let out = run(&["--json", "--genre", "legal", "fixtures/letter.txt"]);
+    assert_eq!(out, include_str!("../fixtures/golden_no_grammar.json"));
+}
+
+#[cfg(feature = "morphology")]
+#[test]
+fn text_output_without_grammar_flag_is_byte_identical_to_before() {
+    let out = run(&["fixtures/clean.txt"]);
+    assert_eq!(out, include_str!("../fixtures/golden_no_grammar.txt"));
 }

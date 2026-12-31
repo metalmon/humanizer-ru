@@ -22,6 +22,13 @@ path = "src/main.rs"
 humanizer-core = { path = "../humanizer-core", default-features = false, features = [
     "ru",
 ] }
+# Слой проверки согласования (`--grammar`, задача 7 этапа 3) — опциональная
+# зависимость: сам `humanizer-gram` безусловно требует фичу ядра
+# `morphology` (см. его `Cargo.toml`), так что без неё подключать его смысла
+# нет, а с `dep:humanizer-gram` ниже он не попадает в дерево вовсе при
+# `--no-default-features` этого пакета — та же экономия, что у
+# `humanizer-core/morphology` строкой выше.
+humanizer-gram = { path = "../humanizer-gram", optional = true }
 
 [features]
 default = ["morphology"]
@@ -30,4 +37,8 @@ default = ["morphology"]
 # в `src/main.rs`). Без этой фичи бинарь всё равно собирается и сканирует
 # как обычно — `--before` отвечает понятной ошибкой и кодом 2, а не
 # ошибкой компиляции у хоста, который решил собрать минимальный бинарь.
-morphology = ["humanizer-core/morphology"]
+# `--grammar` (задача 7 этапа 3) стоит на `humanizer-gram`, который сам
+# целиком стоит на той же фиче ядра — включён и выключен тем же тумблером,
+# без отдельной фичи `grammar`: слой проверки согласования не существует
+# без морфологии вообще, заводить для него отдельный переключатель нечего.
+morphology = ["humanizer-core/morphology", "dep:humanizer-gram"]

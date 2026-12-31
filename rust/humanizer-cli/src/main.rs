@@ -4,10 +4,47 @@
 //! `source` (файл или `-` для stdin), `--json`, `--strict`, `--before ФАЙЛ`,
 //! `--genre <marketing|academic|legal|fiction|news>`, плюс `-h`/`--help` и
 //! `--version` — то, что `scan.py` получает от argparse бесплатно, а здесь
-//! пришлось написать руками (см. [`HELP`]).
+//! пришлось написать руками (см. [`HELP`]). `--grammar` — исключение из
+//! «повторяет scan.py»: у Python-слоя его нет вовсе, это расширение
+//! Rust-порта (слой проверки согласования `humanizer-gram`, задача 7 этапа
+//! 3, см. ниже).
 //!
 //! Разбор аргументов и JSON — руками: зависимостей задача 10 не добавляет,
 //! а набор флагов маленький и фиксированный.
+//!
+//! # `--grammar` (задача 7 этапа 3)
+//!
+//! Флаг добавляет блок `grammar` в `--json` и дополнительный раздел в
+//! текстовый отчёт — находки `humanizer_gram::check` (числовое
+//! согласование, падежное по именной группе, цифра-против-прописи; без
+//! интра-doc-ссылки: без фичи `morphology` зависимость `humanizer-gram`
+//! не подключена вовсе — `dep:humanizer-gram` в `Cargo.toml` — и имени
+//! `humanizer_gram` в крейте нет, `cargo doc --no-default-features` иначе
+//! падал бы на висячей ссылке). Без флага вывод не меняется ни на байт —
+//! построение находок целиком стоит за `args.grammar.then(...)` в
+//! [`run`], и блок дописывается в уже собранные поля/строки, а не
+//! переписывает их.
+//!
+//! Позиции находок в `--json` — КОДОВЫЕ ТОЧКИ, как и весь остальной вывод
+//! CLI (см. доккомент [`report_json`]): спаны `humanizer_gram::Finding` —
+//! байтовые (доккомент крейта), перевод — тем же путём, что у любого
+//! другого спана CLI, `humanizer_core::markers::Span::to_chars` (см.
+//! `compute_grammar_view`, без интра-doc-ссылки: без фичи `morphology`
+//! этой функции в крейте нет вовсе, `cargo doc --no-default-features`
+//! иначе падал бы на висячей ссылке, как и у `compute_before_view` ниже).
+//! Это главное место отказов проекта (см. README) — здесь эталон координат
+//! один: текст хоста в кодовых точках, байтовый спан крейта приводится к
+//! нему, а не наоборот.
+//!
+//! Слой `humanizer-gram` целиком стоит на фиче ядра `morphology` (как и
+//! `--before`, см. ниже) — без неё `--grammar` отвечает понятной ошибкой и
+//! кодом 2 ([`reject_grammar_without_morphology`]), а не молча
+//! игнорируется и не роняет сборку.
+//!
+//! Находки `--grammar` НЕ входят в код возврата: слой проверки согласования
+//! по спеке не назначает строгость, он сообщает вид находки, а решает хост
+//! — этот CLI здесь такой же хост, как любой другой. `fail_facts`/
+//! `has_hard_bans` в [`run`] не видят `grammar_view` вовсе.
 //!
 //! # `--before` и `--strict` (задача 8 этапа 2)
 //!
@@ -59,6 +96,7 @@ struct Args {
     genre: Genre,
     before: Option<String>,
     strict: bool,
+    grammar: bool,
 }
 
 fn genre_from_str(s: &str) -> Result<Genre, String> {
@@ -86,7 +124,7 @@ const HELP: &str = "\
 Детерминированный сканер AI-маркеров (humanizer-ru).
 
 Использование:
-  humanizer <source> [--json] [--genre ЖАНР] [--before ФАЙЛ [--strict]]
+  humanizer <source> [--json] [--genre ЖАНР] [--before ФАЙЛ [--strict]] [--grammar]
   humanizer --help | --version
 
 Аргументы:
@@ -108,6 +146,14 @@ const HELP: &str = "\
   --strict          модификатор --before: вернуть код 2 при любом статусе
                     review_required, даже когда новых фактов нет. Без
                     --before — всегда ошибка использования (код 2)
+  --grammar         проверка согласования (humanizer-gram): числовое
+                    согласование, падежное по именной группе, цифра
+                    против прописи. Добавляет блок grammar в --json и
+                    раздел в текстовый отчёт; без флага вывод не меняется.
+                    Находки НЕ влияют на код возврата — решение о
+                    строгости принимает вызывающий, не эта команда.
+                    Требует сборку с фичей ядра `morphology` (включена по
+                    умолчанию) — без неё команда отвечает ошибкой и кодом 2
   -h, --help        показать эту справку и выйти
   --version         показать версию и выйти
 
@@ -117,7 +163,8 @@ const HELP: &str = "\
   2  ошибка использования или чтения файла, в т.ч. запуск совсем без
      аргументов (как scan.py без обязательного source); с --before — также
      появление нового факта, срабатывание --strict на review_required или
-     усечённый факт-замок (предел возвратов регекса, неполный ответ)
+     усечённый факт-замок (предел возвратов регекса, неполный ответ).
+     --grammar на код возврата не влияет никогда — см. выше
 
 Текстовый отчёт (без --json) беднее питоновского: в нём нет четырёх готовых
 прозаических вердиктов scan.py (ритм, маркеры, номинальность, структура) —
@@ -156,12 +203,37 @@ fn reject_before_without_morphology(before: &Option<String>) -> Result<(), Strin
     }
 }
 
+/// `--grammar` без фичи ядра `morphology`: `humanizer_gram::check` не
+/// существует вовсе (сам `humanizer-gram` целиком стоит на `morphology`,
+/// см. его `Cargo.toml`) — та же форма, что у [`reject_before_without_morphology`]
+/// чуть выше, и то же решение брифа (задача 7 этапа 3): молча игнорировать
+/// флаг нельзя, слой проверки не состоялся бы, а программа отрапортовала
+/// бы успех.
+#[cfg(feature = "morphology")]
+fn reject_grammar_without_morphology(_grammar: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(feature = "morphology"))]
+fn reject_grammar_without_morphology(grammar: bool) -> Result<(), String> {
+    if grammar {
+        Err(
+            "--grammar недоступен: бинарь собран без фичи ядра morphology \
+             (проверка согласования требует морфологический разбор)"
+                .to_string(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut json = false;
     let mut genre = Genre::Marketing;
     let mut source: Option<String> = None;
     let mut before: Option<String> = None;
     let mut strict = false;
+    let mut grammar = false;
     let mut i = 0;
     while i < argv.len() {
         let arg = argv[i].as_str();
@@ -172,6 +244,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             // `run()`, ровно как `ap.error` у Python вызывается после
             // `ap.parse_args()`, а не во время разбора одного токена.
             "--strict" => strict = true,
+            // Та же форма: сам флаг разбирается безусловно, а проверка «без
+            // фичи ядра `morphology` это понятная ошибка, не молчаливый
+            // no-op» (задача 7 этапа 3) — тоже ПОСЛЕ разбора, в `run()`, как
+            // и аналогичная проверка для `--before` (`reject_before_without_morphology`).
+            "--grammar" => grammar = true,
             "--before" => {
                 i += 1;
                 let val = argv
@@ -212,6 +289,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         genre,
         before,
         strict,
+        grammar,
     })
 }
 
@@ -511,6 +589,96 @@ struct BeforeView {
     /// doc-комментарий модуля) — решение, принимается здесь целиком.
     fail_facts: bool,
     truncated: bool,
+}
+
+/// Результат `--grammar` — ОДНА сводка для обеих веток вывода
+/// (`--json`/текст), сама не завязанная на фичу `morphology`: та же причина,
+/// что у [`BeforeView`] чуть выше, — `humanizer_gram::Finding` живёт только
+/// под фичей, а `args.grammar` без неё уже отвергнут
+/// ([`reject_grammar_without_morphology`]), так что значение этого типа
+/// просто никогда не станет `Some` в сборке без морфологии. Конструирует
+/// его только `compute_grammar_view` (без интра-doc-ссылки: без фичи
+/// `morphology` этой функции в крейте нет вовсе, та же причина, что у
+/// `compute_before_view`).
+struct GrammarView {
+    /// `grammar` в `--json` — уже готовый массив находок, позиции в КОДОВЫХ
+    /// ТОЧКАХ (тем же путём, что и остальные спаны CLI, см. [`report_json`]).
+    json: Json,
+    /// Строки текстового отчёта (без обёртки `println!` — её делает вызывающий,
+    /// как и у [`BeforeView::facts_lines`]).
+    lines: Vec<String>,
+}
+
+/// `FindingKind` → имя для JSON/текста. Snake_case от имён вариантов —
+/// решение этого CLI (крейт `humanizer-gram` строкового представления не
+/// экспортирует вовсе, см. его `lib.rs`).
+#[cfg(feature = "morphology")]
+fn grammar_kind_str(kind: humanizer_gram::FindingKind) -> &'static str {
+    use humanizer_gram::FindingKind::*;
+    match kind {
+        NumeralAgreement => "numeral_agreement",
+        CaseAgreement => "case_agreement",
+        SpelledNumberMismatch => "spelled_number_mismatch",
+        SpelledFormMismatch => "spelled_form_mismatch",
+    }
+}
+
+/// Строит [`GrammarView`] целиком: гоняет `humanizer_gram::check` и переводит
+/// спаны находок в координаты хоста для `--json`. Спаны `Finding` —
+/// БАЙТОВЫЕ (доккомент крейта, `humanizer-gram/src/lib.rs`), а сквозной
+/// контракт этого CLI — кодовые точки, как у `scan.py --json`
+/// (см. доккомент [`report_json`]): перевод — ТЕМ ЖЕ путём, что у остальных
+/// спанов CLI, `humanizer_core::markers::Span::to_chars` (см.
+/// `hits_json`/`readiness_json` выше) — отдельного перевода координат этот
+/// слой не придумывает.
+///
+/// Решение по коду возврата — не здесь: находки `--grammar` не входят ни в
+/// `fail_facts`, ни в `has_hard_bans` (см. `run()`) — слой согласования
+/// сообщает вид находки, решает хост, а не сам CLI.
+#[cfg(feature = "morphology")]
+fn compute_grammar_view(text: &str) -> GrammarView {
+    let findings = humanizer_gram::check(text);
+    let json = Json::Arr(
+        findings
+            .iter()
+            .map(|f| {
+                let chars = humanizer_core::markers::Span {
+                    start: f.start,
+                    end: f.end,
+                }
+                .to_chars(text);
+                Json::Obj(vec![
+                    ("kind", Json::str(grammar_kind_str(f.kind))),
+                    ("start", Json::UInt(chars.start)),
+                    ("end", Json::UInt(chars.end)),
+                    (
+                        "parse_rank",
+                        match f.parse_rank {
+                            Some(r) => Json::UInt(r),
+                            None => Json::Null,
+                        },
+                    ),
+                ])
+            })
+            .collect(),
+    );
+    let mut lines = vec![format!("Грамматика (согласование): {}", findings.len())];
+    if findings.is_empty() {
+        lines.push("  ✓ чисто".to_string());
+    } else {
+        for f in &findings {
+            // Фрагмент — байтовый срез `text`, граница гарантирована
+            // доккомментом `humanizer_gram::check` (спаны всегда переведены
+            // в текст хоста и лежат на границе символа).
+            let fragment = &text[f.start..f.end];
+            lines.push(format!(
+                "  • [{}] «{fragment}» ({})",
+                grammar_kind_str(f.kind),
+                line_numbers(text, &[f.start], 1)
+            ));
+        }
+    }
+    GrammarView { json, lines }
 }
 
 #[cfg(feature = "morphology")]
@@ -972,6 +1140,7 @@ fn run() -> Result<ExitCode, String> {
     // реализации вовсе (`Scanner::diff_facts` не существует) — внятная
     // ошибка и код 2 ДО чтения файлов, а не ошибка компиляции у хоста.
     reject_before_without_morphology(&args.before)?;
+    reject_grammar_without_morphology(args.grammar)?;
     let text = read_source(&args.source)?;
 
     // `scan.py`: `if not text.strip() and not args.before: ...; return 0`.
@@ -1006,10 +1175,21 @@ fn run() -> Result<ExitCode, String> {
     #[cfg(not(feature = "morphology"))]
     let before_view: Option<BeforeView> = None;
 
+    // Та же форма, что у `before_view` чуть выше: `args.grammar` без фичи
+    // `morphology` уже отвергнут `reject_grammar_without_morphology`, так
+    // что во второй ветке `None` гарантирован, а не угадан.
+    #[cfg(feature = "morphology")]
+    let grammar_view: Option<GrammarView> = args.grammar.then(|| compute_grammar_view(&text));
+    #[cfg(not(feature = "morphology"))]
+    let grammar_view: Option<GrammarView> = None;
+
     let fail_facts = before_view.as_ref().is_some_and(|bv| bv.fail_facts);
 
     if args.json {
         let mut fields = report_json(&report, &text);
+        if let Some(gv) = grammar_view {
+            fields.push(("grammar", gv.json));
+        }
         if let Some(bv) = before_view {
             if bv.truncated {
                 announce_truncation(&mut fields, FACTS_TRUNCATED_WARNING, "facts");
@@ -1035,6 +1215,16 @@ fn run() -> Result<ExitCode, String> {
         if let Some(bv) = &before_view {
             println!();
             for line in &bv.facts_lines {
+                println!("{line}");
+            }
+        }
+        // `--grammar` (задача 7 этапа 3): блок печатается ПОСЛЕ факт-замка,
+        // тоже с пустой строкой перед ним — та же форма, что у блока
+        // факт-замка чуть выше, и, как и там, без флага этого блока нет
+        // вовсе (вывод не меняется ни на байт).
+        if let Some(gv) = &grammar_view {
+            println!();
+            for line in &gv.lines {
                 println!("{line}");
             }
         }
