@@ -79,6 +79,7 @@ name = "humanizer-parity"
 version = "3.34.1"
 dependencies = [
  "humanizer-core",
+ "humanizer-gram",
  "itoa",
  "serde",
  "serde_json",

@@ -6,6 +6,10 @@ publish = false
 
 [dependencies]
 humanizer-core = { path = "../humanizer-core" }
+# Задача 6 (`scripts/measure_grammar_silence.py`): модуль "grammar" гонит
+# `humanizer_gram::check` по корпусу молчания. Фичи по умолчанию ("ru" и
+# выше) уже тянут "morphology", которую требует сам крейт.
+humanizer-gram = { path = "../humanizer-gram" }
 # serde/itoa в коде бинаря не упоминаются напрямую — это транзитивные
 # зависимости serde_json (сериализация JSON и чисел), закреплены явно только
 # затем, чтобы резолвер не поднял их выше потолка в Cargo.lock ниже.

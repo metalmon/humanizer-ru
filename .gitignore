@@ -8,6 +8,11 @@ __pycache__/
 eval/out/
 *.local.json
 
+# деловая часть корпуса молчания слоя согласования (задача 6): документы
+# заказчика, вне репозитория — см. rust/GRAMMAR-SILENCE.md,
+# scripts/measure_grammar_silence.py
+eval/corpus/customer/
+
 # релизный ассет: собирается перед публикацией релиза, в репозитории не живёт
 humanizer-ru.zip
 dist/

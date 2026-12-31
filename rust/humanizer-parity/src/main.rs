@@ -316,9 +316,37 @@ fn run_module(module: &str, path: &str) -> Result<serde_json::Value, String> {
                 "unmeasured": report.unmeasured,
             })
         }
+        // Гейт порога молчания (задача 6): прогоняет слой согласования
+        // (`humanizer_gram::check`, задачи 3-5) по файлу как есть (сам
+        // `check` маскирует разметку и код) и отдаёт находки по видам —
+        // `scripts/measure_grammar_silence.py` считает их на 1000 слов и
+        // сравнивает с порогом из `rust/GRAMMAR-SILENCE.md`, а не здесь:
+        // порог — числа харнесса, не этого бинаря.
+        "grammar" => {
+            let findings = humanizer_gram::check(&text);
+            serde_json::json!({
+                "file": path,
+                "findings": findings.iter().map(|f| serde_json::json!({
+                    "kind": finding_kind_name(f.kind),
+                    "start": f.start,
+                    "end": f.end,
+                })).collect::<Vec<_>>(),
+            })
+        }
         other => return Err(format!("неизвестный модуль: {other}")),
     };
     Ok(value)
+}
+
+/// `FindingKind` в строковый ключ, которым `scripts/measure_grammar_silence.py`
+/// считает находки по видам раздельно (см. doc-комментарий модуля "grammar").
+fn finding_kind_name(kind: humanizer_gram::FindingKind) -> &'static str {
+    match kind {
+        humanizer_gram::FindingKind::NumeralAgreement => "numeral_agreement",
+        humanizer_gram::FindingKind::CaseAgreement => "case_agreement",
+        humanizer_gram::FindingKind::SpelledNumberMismatch => "spelled_number_mismatch",
+        humanizer_gram::FindingKind::SpelledFormMismatch => "spelled_form_mismatch",
+    }
 }
 
 /// Начало причины штрафа за номинальность — `score.py:247` строит её как
